@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   CATEGORY_LABELS,
@@ -37,6 +37,11 @@ import CancelConfirmModal from '@/components/pos/CancelConfirmModal';
 import MenuManageModal from '@/components/pos/MenuManageModal';
 import OrderEditModal from '@/components/pos/OrderEditModal';
 import {
+  playPosIncomingOrderAlert,
+  stopPosIncomingOrderAlert,
+  unlockAudioOnUserGesture,
+} from '@/lib/notifications';
+import {
   BarChart3,
   BellRing,
   Building2,
@@ -63,6 +68,8 @@ import {
   Square,
   Trash2,
   UserPlus,
+  Volume2,
+  VolumeX,
   Wifi,
   X,
   XCircle,
@@ -83,13 +90,20 @@ export default function CounterPosPage() {
 
   // 좌측 카운터 직접 주문 상태
   const [posCart, setPosCart] = useState<CartItem[]>([]);
-  const [customerName, setCustomerName] = useState('');
-  const [phone, setPhone] = useState('010-');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
   const [submittingOrder, setSubmittingOrder] = useState(false);
 
   // 좌측 카운터 직접 주문 패드 열림/숨김 상태 (기본: 옆으로 숨김 처리하여 대기열을 넓게 표시)
   const [isDirectOrderOpen, setIsDirectOrderOpen] = useState<boolean>(false);
+  // 신규 주문 음성/벨소리 알림 켜짐 여부
+  const [isSoundEnabled, setIsSoundEnabled] = useState<boolean>(true);
+  // 대기 경과 시간 게이지 실시간 갱신용 타임스탬프
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 20000);
+    return () => clearInterval(timer);
+  }, []);
 
   // 우측 대기열 필터 탭 ('active' | 'completed' | 'cancelled')
   const [queueTab, setQueueTab] = useState<'active' | 'completed' | 'cancelled'>(
@@ -104,6 +118,15 @@ export default function CounterPosPage() {
   const [isDragSelecting, setIsDragSelecting] = useState(false);
   const [dragSelectTargetState, setDragSelectTargetState] = useState(true);
   const [bulkUpdating, setBulkUpdating] = useState(false);
+
+  // 상단 요약 바 메뉴 하이라이트 필터
+  const [highlightedMenuKey, setHighlightedMenuKey] = useState<string | null>(
+    null
+  );
+
+  // 취소 버튼 롱프레스(누르고 있으면 테두리 한 바퀴 돌고 즉시 취소) 상태
+  const [isHoldingCancel, setIsHoldingCancel] = useState(false);
+  const cancelHoldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // 모달 상태
   const [editingOrder, setEditingOrder] = useState<Order | null>(null);
@@ -128,6 +151,10 @@ export default function CounterPosPage() {
       if (savedDirectPad === 'true') {
         setIsDirectOrderOpen(true);
       }
+      const savedSound = localStorage.getItem('church_cafe_pos_sound_enabled');
+      if (savedSound === 'false') {
+        setIsSoundEnabled(false);
+      }
       const savedUnlocked = sessionStorage.getItem('church_cafe_pos_unlocked');
       if (savedUnlocked === 'true') {
         setIsPosUnlocked(true);
@@ -135,7 +162,22 @@ export default function CounterPosPage() {
     }
   }, []);
 
+  const toggleSoundEnabled = () => {
+    unlockAudioOnUserGesture();
+    setIsSoundEnabled((prev) => {
+      const next = !prev;
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('church_cafe_pos_sound_enabled', String(next));
+      }
+      if (!next) {
+        stopPosIncomingOrderAlert();
+      }
+      return next;
+    });
+  };
+
   const handlePosPinDigit = (digit: string) => {
+    unlockAudioOnUserGesture();
     setPosPinError(false);
     if (posPinInput.length >= 4) return;
     const nextPin = posPinInput + digit;
@@ -268,10 +310,9 @@ export default function CounterPosPage() {
       alert('주문할 메뉴를 먼저 선택해 주세요.');
       return;
     }
-    const finalName = customerName.trim() || '현장손님';
-    const digits = phone.replace(/\D/g, '');
-    const finalPhone =
-      digits.length >= 10 ? formatPhoneNumber(phone) : '010-0000-0000';
+    const todayPosCount = orders.filter((o) => o.order_source === 'pos').length;
+    const finalName = `현장 ${todayPosCount + 1}번`;
+    const finalPhone = '010-0000-0000';
 
     setSubmittingOrder(true);
     try {
@@ -289,8 +330,6 @@ export default function CounterPosPage() {
         })),
       });
       setPosCart([]);
-      setCustomerName('');
-      setPhone('010-');
       setQueueTab('active');
       await loadAllData();
     } catch (err) {
@@ -302,6 +341,7 @@ export default function CounterPosPage() {
   };
 
   // 진행 중 대기열: pending(접수) + preparing(제조중) + ready(제조완료/호출됨)
+  const pendingOrders = orders.filter((o) => o.status === 'pending');
   const activeOrders = orders.filter(
     (o) =>
       o.status === 'pending' || o.status === 'preparing' || o.status === 'ready'
@@ -314,6 +354,39 @@ export default function CounterPosPage() {
     .filter((o) => o.status === 'cancelled')
     .slice()
     .reverse();
+
+  // 신규 접수(pending) 주문이 있으면 수락할 때까지 "띵~ 띵~ 주문이 들어왔어요 받아주세요" 반복 알림
+  useEffect(() => {
+    if (!isPosUnlocked || !isSoundEnabled || pendingOrders.length === 0) {
+      stopPosIncomingOrderAlert();
+      return;
+    }
+
+    playPosIncomingOrderAlert();
+    const intervalId = setInterval(() => {
+      playPosIncomingOrderAlert();
+    }, 5500);
+
+    return () => {
+      clearInterval(intervalId);
+      stopPosIncomingOrderAlert();
+    };
+  }, [isPosUnlocked, isSoundEnabled, pendingOrders.length]);
+
+  const handleAcceptAllPendingOrders = async () => {
+    if (pendingOrders.length === 0 || bulkUpdating) return;
+    unlockAudioOnUserGesture();
+    stopPosIncomingOrderAlert();
+    setBulkUpdating(true);
+    try {
+      for (const order of pendingOrders) {
+        await updateOrderStatus(order.id, 'preparing');
+      }
+      await loadAllData();
+    } finally {
+      setBulkUpdating(false);
+    }
+  };
 
   const displayedOrders =
     queueTab === 'active'
@@ -344,6 +417,42 @@ export default function CounterPosPage() {
     );
   };
 
+  // 현재 만들어야 할 남은 음료(pending + preparing 주문) 메뉴별 총합
+  const remainingDrinksSummary = React.useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        key: string;
+        menuName: string;
+        tempOption: TempOption;
+        quantity: number;
+      }
+    >();
+    for (const order of activeOrders) {
+      if (order.status === 'ready') continue; // 이미 호출된 주문은 제조 완료된 상태이므로 제외
+      for (const item of order.items) {
+        const key = `${item.temp_option}|${item.menu_name}`;
+        const existing = map.get(key);
+        if (existing) {
+          existing.quantity += item.quantity;
+        } else {
+          map.set(key, {
+            key,
+            menuName: item.menu_name,
+            tempOption: item.temp_option,
+            quantity: item.quantity,
+          });
+        }
+      }
+    }
+    return Array.from(map.values());
+  }, [activeOrders]);
+
+  const totalRemainingCups = remainingDrinksSummary.reduce(
+    (sum, d) => sum + d.quantity,
+    0
+  );
+
   const handleToggleSelectAll = () => {
     if (isAllDisplayedSelected) {
       setSelectedOrderIds([]);
@@ -354,15 +463,9 @@ export default function CounterPosPage() {
 
   const handleBulkUpdateStatus = async (targetStatus: OrderStatus) => {
     if (validSelectedIds.length === 0 || bulkUpdating) return;
-    if (
-      targetStatus === 'cancelled' &&
-      !window.confirm(
-        `선택한 ${validSelectedIds.length}건의 주문을 일괄 취소하시겠습니까?`
-      )
-    ) {
-      return;
-    }
 
+    unlockAudioOnUserGesture();
+    stopPosIncomingOrderAlert();
     setBulkUpdating(true);
     try {
       for (const id of validSelectedIds) {
@@ -375,32 +478,59 @@ export default function CounterPosPage() {
     }
   };
 
+  const stopHoldCancel = () => {
+    if (cancelHoldTimerRef.current) {
+      clearTimeout(cancelHoldTimerRef.current);
+      cancelHoldTimerRef.current = null;
+    }
+    setIsHoldingCancel(false);
+  };
+
+  const startHoldCancel = () => {
+    if (validSelectedIds.length === 0 || bulkUpdating) return;
+    stopHoldCancel();
+    setIsHoldingCancel(true);
+    cancelHoldTimerRef.current = setTimeout(() => {
+      cancelHoldTimerRef.current = null;
+      setIsHoldingCancel(false);
+      handleBulkUpdateStatus('cancelled');
+    }, 1100);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (cancelHoldTimerRef.current) {
+        clearTimeout(cancelHoldTimerRef.current);
+      }
+    };
+  }, []);
+
   // ==========================================================================
-  // POS 관리자 잠금 화면 (PIN 4자리 입력)
+  // POS 관리자 잠금 화면 (PIN 4자리 입력 - 어르신들도 누르기 쉬운 대형 숫자 패드)
   // ==========================================================================
   if (!isPosUnlocked) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center bg-[#F2F4F6] p-6 text-[#191F28]">
-        <div className="w-full max-w-sm rounded-[28px] bg-white p-8 shadow-[0_4px_24px_rgba(0,0,0,0.06)]">
+        <div className="w-full max-w-md rounded-[32px] bg-white p-8 shadow-[0_4px_24px_rgba(0,0,0,0.06)]">
           <div className="text-center">
-            <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-[#E8F3FF] text-[#3182F6]">
-              <Lock className="h-7 w-7" />
+            <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-[#E8F3FF] text-[#3182F6]">
+              <Lock className="h-8 w-8" />
             </div>
-            <h1 className="text-xl font-black text-[#191F28]">
+            <h1 className="text-2xl font-black text-[#191F28]">
               {cafeSettings.cafe_name} POS
             </h1>
-            <p className="mt-1 text-xs font-semibold text-[#8B95A1]">
-              포스기 실행을 위해 4자리 관리자 PIN을 입력해 주세요
+            <p className="mt-1.5 text-sm font-bold text-[#4E5968]">
+              포스기 시작을 위해 4자리 비밀번호를 눌러주세요
             </p>
           </div>
 
-          <div className="my-7 flex justify-center gap-4">
+          <div className="my-7 flex justify-center gap-5">
             {[0, 1, 2, 3].map((idx) => {
               const filled = idx < posPinInput.length;
               return (
                 <div
                   key={idx}
-                  className={`h-3.5 w-3.5 rounded-full transition-all ${
+                  className={`h-4 w-4 rounded-full transition-all ${
                     posPinError
                       ? 'bg-[#F04452] scale-110'
                       : filled
@@ -413,41 +543,41 @@ export default function CounterPosPage() {
           </div>
 
           {posPinError && (
-            <p className="mb-4 text-center text-xs font-bold text-[#F04452]">
-              PIN 번호가 일치하지 않습니다. 다시 입력해 주세요.
+            <p className="mb-4 text-center text-sm font-extrabold text-[#F04452]">
+              비밀번호가 일치하지 않습니다. 다시 눌러주세요.
             </p>
           )}
 
-          <div className="grid grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-3 gap-3">
             {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((digit) => (
               <button
                 key={digit}
                 type="button"
                 onClick={() => handlePosPinDigit(digit)}
-                className="rounded-2xl bg-[#F2F4F6] py-3.5 text-xl font-black text-[#191F28] transition hover:bg-[#E5E8EB] active:scale-95"
+                className="rounded-2xl bg-[#F2F4F6] py-5 text-2xl font-black text-[#191F28] transition hover:bg-[#E5E8EB] active:scale-95"
               >
                 {digit}
               </button>
             ))}
             <Link
               href="/"
-              className="flex items-center justify-center rounded-2xl bg-[#F2F4F6] py-3.5 text-xs font-extrabold text-[#4E5968] hover:bg-[#E5E8EB] hover:text-[#191F28]"
+              className="flex items-center justify-center rounded-2xl bg-[#F2F4F6] py-5 text-base font-extrabold text-[#4E5968] hover:bg-[#E5E8EB] hover:text-[#191F28]"
             >
               홈으로
             </Link>
             <button
               type="button"
               onClick={() => handlePosPinDigit('0')}
-              className="rounded-2xl bg-[#F2F4F6] py-3.5 text-xl font-black text-[#191F28] transition hover:bg-[#E5E8EB] active:scale-95"
+              className="rounded-2xl bg-[#F2F4F6] py-5 text-2xl font-black text-[#191F28] transition hover:bg-[#E5E8EB] active:scale-95"
             >
               0
             </button>
             <button
               type="button"
               onClick={handlePosPinBackspace}
-              className="flex items-center justify-center rounded-2xl bg-[#F2F4F6] py-3.5 text-[#4E5968] hover:bg-[#E5E8EB] active:scale-95"
+              className="flex items-center justify-center rounded-2xl bg-[#F2F4F6] py-5 text-[#4E5968] hover:bg-[#E5E8EB] active:scale-95"
             >
-              <Delete className="h-5 w-5" />
+              <Delete className="h-7 w-7" />
             </button>
           </div>
         </div>
@@ -457,201 +587,223 @@ export default function CounterPosPage() {
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#F2F4F6] text-[#191F28]">
-      {/* 상단 POS 헤더 바 (Toss 스타일 정돈된 그룹형 헤더) */}
-      <header className="flex shrink-0 items-center justify-between border-b border-[#E5E8EB] bg-white px-4 py-2.5 sm:px-5">
-        {/* 좌측: 카페 브랜드 & 네트워크 상태 */}
+      {/* 상단 POS 헤더 바 (Toss Bank 스타일: 화이트 & 블루/그레이 명도 대비 테마) */}
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#E5E8EB] bg-white px-4 py-3 sm:px-5">
+        {/* 좌측: 카페 브랜드 & 직접 주문 버튼 */}
         <div className="flex items-center gap-2.5">
           <Link
             href="/"
-            className="flex items-center gap-1.5 whitespace-nowrap rounded-2xl bg-[#3182F6] px-3.5 py-2 text-xs font-extrabold text-white shadow-2xs transition hover:bg-[#1B64DA]"
+            className="flex items-center gap-2 whitespace-nowrap rounded-2xl bg-[#F2F4F6] px-4 py-2.5 text-sm font-black text-[#191F28] transition hover:bg-[#E5E8EB]"
           >
-            <Coffee className="h-4 w-4 shrink-0" />
-            <span>{cafeSettings.cafe_name} POS</span>
+            <Coffee className="h-5 w-5 shrink-0 text-[#3182F6]" />
+            <span className="hidden sm:inline">{cafeSettings.cafe_name}</span>
+            <span className="sm:hidden">홈</span>
           </Link>
 
-          <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full bg-[#E8FAF0] px-3 py-1.5 text-xs font-bold text-[#00A859]">
-            <Wifi className="h-3.5 w-3.5 shrink-0" />
-            <span>{isSupabaseConfigured ? '실시간 연결' : '로컬 모드'}</span>
-          </span>
-
-          <span className="hidden whitespace-nowrap text-xs font-medium text-[#8B95A1] 2xl:inline">
-            계좌: {cafeSettings.bank_name} {cafeSettings.account_number}
-          </span>
+          <button
+            type="button"
+            onClick={() => toggleDirectOrderPad()}
+            className={`inline-flex items-center gap-2 whitespace-nowrap rounded-2xl px-4 py-2.5 text-sm sm:text-base font-black transition active:scale-95 ${
+              isDirectOrderOpen
+                ? 'bg-[#3182F6] text-white shadow-xs'
+                : 'bg-[#E8F3FF] text-[#3182F6] hover:bg-[#D4E8FF]'
+            }`}
+          >
+            {isDirectOrderOpen ? (
+              <PanelLeftClose className="h-5 w-5 shrink-0" />
+            ) : (
+              <UserPlus className="h-5 w-5 shrink-0" />
+            )}
+            <span>{isDirectOrderOpen ? '직접주문 닫기' : '+ 직접주문'}</span>
+            {posCart.length > 0 && !isDirectOrderOpen && (
+              <span className="rounded-full bg-[#3182F6] px-2 py-0.5 text-xs font-black text-white">
+                {posCart.reduce((s, i) => s + i.quantity, 0)}
+              </span>
+            )}
+          </button>
         </div>
 
-        {/* 우측: 핵심 작업 그룹별 분리 (주문 운영 / 카페 관리 / 이동 바로가기) */}
-        <div className="flex items-center gap-1.5 sm:gap-2">
-          {/* 그룹 1: 핵심 주문 운영 (직접 주문 + QR 주문 제어) */}
-          <div className="flex items-center gap-1 rounded-2xl bg-[#F2F4F6] p-1">
-            <button
-              type="button"
-              onClick={() => toggleDirectOrderPad()}
-              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-extrabold transition ${
-                isDirectOrderOpen
-                  ? 'bg-[#3182F6] text-white shadow-xs'
-                  : 'text-[#191F28] hover:bg-white hover:shadow-2xs'
+        {/* 우측: 화이트 & 블루/그레이 톤온톤 운영 버튼 */}
+        <div className="flex flex-wrap items-center gap-2">
+          {/* 1. 알림음 ON/OFF 고정 라벨 + 슬라이드 토글 스위치 */}
+          <button
+            type="button"
+            role="switch"
+            aria-checked={isSoundEnabled}
+            onClick={toggleSoundEnabled}
+            title={
+              isSoundEnabled
+                ? '현재 알림음 켜짐 (누르면 꺼집니다)'
+                : '현재 알림음 꺼짐 (누르면 켜집니다)'
+            }
+            className={`inline-flex items-center gap-2.5 whitespace-nowrap rounded-2xl border px-3.5 py-2 text-sm font-extrabold transition active:scale-95 ${
+              isSoundEnabled
+                ? pendingOrders.length > 0
+                  ? 'animate-pulse border-[#F59E0B] bg-[#FFF9EB] text-[#D97706]'
+                  : 'border-[#D4E8FF] bg-[#F4F8FF] text-[#191F28]'
+                : 'border-transparent bg-[#F2F4F6] text-[#8B95A1]'
+            }`}
+          >
+            <span>알림음</span>
+            <span
+              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full p-0.5 transition-colors duration-200 ${
+                isSoundEnabled
+                  ? pendingOrders.length > 0
+                    ? 'bg-[#F59E0B]'
+                    : 'bg-[#3182F6]'
+                  : 'bg-[#D1D6DB]'
               }`}
             >
-              {isDirectOrderOpen ? (
-                <PanelLeftClose className="h-3.5 w-3.5 shrink-0" />
-              ) : (
-                <PanelLeftOpen className="h-3.5 w-3.5 shrink-0 text-[#3182F6]" />
-              )}
-              <span>{isDirectOrderOpen ? '직접 주문 닫기' : '직접 주문'}</span>
-              {posCart.length > 0 && !isDirectOrderOpen && (
-                <span className="rounded-full bg-[#3182F6] px-1.5 py-0.2 text-[10px] font-black text-white">
-                  {posCart.reduce((s, i) => s + i.quantity, 0)}
-                </span>
-              )}
-            </button>
+              <span
+                className={`inline-block h-5 w-5 rounded-full bg-white shadow-xs transition-transform duration-200 ${
+                  isSoundEnabled ? 'translate-x-5' : 'translate-x-0'
+                }`}
+              />
+            </span>
+          </button>
 
-            <button
-              type="button"
-              onClick={async () => {
-                const nextState = cafeSettings.is_qr_order_enabled === false;
-                await updateCafeSettings({
-                  ...cafeSettings,
-                  is_qr_order_enabled: nextState,
-                });
-                await loadAllData();
-              }}
-              title="클릭하여 모바일 주문 접수를 시작하거나 일시 마감합니다"
-              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-extrabold transition ${
+          {/* 2. 주문접수 ON/OFF 고정 라벨 + 슬라이드 토글 스위치 */}
+          <button
+            type="button"
+            role="switch"
+            aria-checked={cafeSettings.is_qr_order_enabled !== false}
+            onClick={async () => {
+              const nextState = cafeSettings.is_qr_order_enabled === false;
+              await updateCafeSettings({
+                ...cafeSettings,
+                is_qr_order_enabled: nextState,
+              });
+              await loadAllData();
+            }}
+            title={
+              cafeSettings.is_qr_order_enabled !== false
+                ? '현재 모바일 주문접수 켜짐 (누르면 주문을 마감합니다)'
+                : '현재 모바일 주문접수 마감됨 (누르면 다시 주문을 받습니다)'
+            }
+            className={`inline-flex items-center gap-2.5 whitespace-nowrap rounded-2xl border px-3.5 py-2 text-sm font-extrabold transition active:scale-95 ${
+              cafeSettings.is_qr_order_enabled !== false
+                ? 'border-[#D4E8FF] bg-[#F4F8FF] text-[#191F28]'
+                : 'border-transparent bg-[#F2F4F6] text-[#8B95A1]'
+            }`}
+          >
+            <span>주문접수</span>
+            <span
+              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full p-0.5 transition-colors duration-200 ${
                 cafeSettings.is_qr_order_enabled !== false
-                  ? 'bg-emerald-50 text-[#00A859] hover:bg-emerald-100 hover:shadow-2xs'
-                  : 'animate-pulse bg-[#F04452] text-white shadow-xs'
+                  ? 'bg-[#3182F6]'
+                  : 'bg-[#D1D6DB]'
               }`}
             >
-              <span className="flex h-2 w-2 rounded-full">
-                <span
-                  className={`h-2 w-2 rounded-full ${
-                    cafeSettings.is_qr_order_enabled !== false
-                      ? 'bg-[#00C471]'
-                      : 'bg-white'
-                  }`}
-                />
+              <span
+                className={`inline-block h-5 w-5 rounded-full bg-white shadow-xs transition-transform duration-200 ${
+                  cafeSettings.is_qr_order_enabled !== false
+                    ? 'translate-x-5'
+                    : 'translate-x-0'
+                }`}
+              />
+            </span>
+          </button>
+
+          {/* 3. 메뉴·품절 관리 */}
+          <button
+            type="button"
+            onClick={() => setManageModalTab('menus')}
+            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-2xl bg-[#F2F4F6] px-4 py-2.5 text-sm font-extrabold text-[#333D4B] transition hover:bg-[#E5E8EB] active:scale-95"
+          >
+            <Settings2 className="h-4 w-4 shrink-0 text-[#3182F6]" />
+            <span>메뉴·품절</span>
+            {menus.some((m) => m.is_sold_out) && (
+              <span className="rounded-full bg-[#3182F6] px-2 py-0.5 text-xs font-black text-white">
+                {menus.filter((m) => m.is_sold_out).length}
               </span>
-              <span>
-                {cafeSettings.is_qr_order_enabled !== false
-                  ? '모바일 주문 받는중'
-                  : '모바일 주문 마감'}
-              </span>
-            </button>
-          </div>
+            )}
+          </button>
 
-          {/* 그룹 2: 카페 관리 모달 (메뉴·품절 / 카페·계좌 설정) */}
-          <div className="flex items-center gap-1 rounded-2xl bg-[#F2F4F6] p-1">
-            <button
-              type="button"
-              onClick={() => setManageModalTab('menus')}
-              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-extrabold text-[#3182F6] transition hover:bg-white hover:shadow-2xs"
-            >
-              <Settings2 className="h-3.5 w-3.5 shrink-0" />
-              <span>메뉴·품절</span>
-              {menus.some((m) => m.is_sold_out) && (
-                <span className="rounded-full bg-[#F04452] px-1.5 py-0.2 text-[10px] font-black text-white">
-                  {menus.filter((m) => m.is_sold_out).length}
-                </span>
-              )}
-            </button>
+          {/* 4. 카페 설정 */}
+          <button
+            type="button"
+            onClick={() => setManageModalTab('settings')}
+            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-2xl bg-[#F2F4F6] px-3.5 py-2.5 text-sm font-extrabold text-[#4E5968] transition hover:bg-[#E5E8EB] hover:text-[#191F28] active:scale-95"
+          >
+            <Building2 className="h-4 w-4 shrink-0 text-[#3182F6]" />
+            <span>설정</span>
+          </button>
 
-            <button
-              type="button"
-              onClick={() => setManageModalTab('settings')}
-              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-extrabold text-[#4E5968] transition hover:bg-white hover:text-[#191F28] hover:shadow-2xs"
-            >
-              <Building2 className="h-3.5 w-3.5 shrink-0" />
-              <span>설정</span>
-            </button>
-          </div>
+          {/* 5. 일일 정산 */}
+          <Link
+            href="/admin"
+            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-2xl bg-[#E8F3FF] px-4 py-2.5 text-sm font-extrabold text-[#3182F6] transition hover:bg-[#D4E8FF] active:scale-95"
+          >
+            <BarChart3 className="h-4 w-4 shrink-0" />
+            <span>정산</span>
+          </Link>
 
-          {/* 그룹 3: 바로가기 링크 (손님 화면 새 탭 / 일일 정산) */}
-          <div className="flex items-center gap-1">
-            <Link
-              href="/order"
-              target="_blank"
-              className="inline-flex items-center gap-1 whitespace-nowrap rounded-2xl bg-[#F2F4F6] px-3 py-2 text-xs font-bold text-[#4E5968] transition hover:bg-[#E5E8EB] hover:text-[#191F28]"
-            >
-              <span>손님 QR</span>
-              <ExternalLink className="h-3 w-3 shrink-0" />
-            </Link>
-
-            <Link
-              href="/admin"
-              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-2xl bg-[#191F28] px-3.5 py-2 text-xs font-extrabold text-white transition hover:bg-[#333D4B]"
-            >
-              <BarChart3 className="h-3.5 w-3.5 shrink-0" />
-              <span>일일 정산</span>
-            </Link>
-
-            {/* POS 화면 잠금 버튼 */}
-            <button
-              type="button"
-              onClick={handleLockPos}
-              title="POS 화면을 잠급니다"
-              className="inline-flex items-center gap-1 whitespace-nowrap rounded-2xl bg-[#F2F4F6] px-3 py-2 text-xs font-bold text-[#4E5968] transition hover:bg-[#E5E8EB] hover:text-[#191F28]"
-            >
-              <Lock className="h-3.5 w-3.5 shrink-0" />
-              <span>잠금</span>
-            </button>
-          </div>
+          {/* 6. 잠금 */}
+          <button
+            type="button"
+            onClick={handleLockPos}
+            title="POS 화면 잠금"
+            className="inline-flex items-center justify-center rounded-2xl bg-[#F2F4F6] p-2.5 text-[#4E5968] transition hover:bg-[#E5E8EB] hover:text-[#191F28]"
+          >
+            <Lock className="h-5 w-5" />
+          </button>
         </div>
       </header>
 
       {/* 메인 분할 레이아웃: 직접 주문 패드가 닫혀있으면 대기열이 전체 12컬럼을 시원하게 차지 */}
       <div className="grid flex-1 grid-cols-1 overflow-hidden lg:grid-cols-12">
         {/* ==================================================================
-            [좌측 영역 - 5 cols] 카운터 직접 주문 입력 패드 (접이식/숨김 지원)
+            [좌측 영역 - 5 cols] 카운터 직접 주문 입력 패드 (글씨/버튼 대형화 & 이름 입력 생략 가능)
         ================================================================== */}
         {isDirectOrderOpen && (
           <section className="flex flex-col overflow-hidden border-r border-[#E5E8EB] bg-white lg:col-span-5 shadow-sm transition-all duration-300">
-            <div className="border-b border-[#F2F4F6] px-4 pt-3.5 pb-2.5">
-              <div className="mb-2.5 flex items-center justify-between">
-                <h2 className="flex items-center gap-1.5 text-sm font-extrabold text-[#191F28]">
-                  <UserPlus className="h-4 w-4 text-[#3182F6]" />
-                  카운터 직접 주문 접수
+            <div className="border-b border-[#F2F4F6] px-4 pt-3.5 pb-3">
+              <div className="mb-3 flex items-center justify-between">
+                <h2 className="flex items-center gap-2 text-base font-black text-[#191F28]">
+                  <UserPlus className="h-5 w-5 text-[#3182F6]" />
+                  직접 주문
                 </h2>
                 <div className="flex items-center gap-2">
                   {posCart.length > 0 && (
                     <button
                       type="button"
                       onClick={() => setPosCart([])}
-                      className="text-xs font-bold text-[#F04452] hover:underline"
+                      className="rounded-xl bg-[#F2F4F6] px-3 py-1.5 text-xs font-extrabold text-[#4E5968] hover:bg-[#E5E8EB]"
                     >
-                      선택 초기화
+                      비우기
                     </button>
                   )}
                   <button
                     type="button"
                     onClick={() => toggleDirectOrderPad(false)}
-                    className="rounded-xl p-1.5 text-[#8B95A1] hover:bg-[#F2F4F6] hover:text-[#191F28]"
-                    title="패드 숨기기"
+                    className="inline-flex items-center gap-1 rounded-xl bg-[#F2F4F6] px-3 py-1.5 text-xs font-extrabold text-[#4E5968] hover:bg-[#E5E8EB]"
                   >
                     <ChevronLeft className="h-4 w-4" />
+                    닫기
                   </button>
                 </div>
               </div>
 
-              <div className="flex gap-1.5 overflow-x-auto pb-1">
+              <div className="flex gap-2 overflow-x-auto pb-1">
                 <button
                   type="button"
                   onClick={() => setSelectedCat('all')}
-                  className={`shrink-0 rounded-xl px-3.5 py-1.5 text-xs font-extrabold transition ${
+                  className={`shrink-0 rounded-2xl px-4 py-2.5 text-sm font-extrabold transition ${
                     selectedCat === 'all'
-                      ? 'bg-[#191F28] text-white'
+                      ? 'bg-[#3182F6] text-white shadow-2xs'
                       : 'bg-[#F2F4F6] text-[#4E5968] hover:bg-[#E5E8EB]'
                   }`}
                 >
-                  전체 메뉴
+                  전체
                 </button>
                 {visibleCategories.map((cat) => (
                   <button
                     key={cat.id}
                     type="button"
                     onClick={() => setSelectedCat(cat.id)}
-                    className={`shrink-0 rounded-xl px-3.5 py-1.5 text-xs font-extrabold transition ${
+                    className={`shrink-0 rounded-2xl px-4 py-2.5 text-sm font-extrabold transition ${
                       selectedCat === cat.id
-                        ? 'bg-[#191F28] text-white'
+                        ? 'bg-[#3182F6] text-white shadow-2xs'
                         : 'bg-[#F2F4F6] text-[#4E5968] hover:bg-[#E5E8EB]'
                     }`}
                   >
@@ -661,24 +813,24 @@ export default function CounterPosPage() {
               </div>
             </div>
 
-            {/* 메뉴 그리드 */}
+            {/* 메뉴 그리드 (어른들이 누르기 쉽게 큼직한 2열 카드 & 큰 ICE/HOT 버튼) */}
             <div className="flex-1 overflow-y-auto bg-[#F9FAFB] p-3.5">
-              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3">
+              <div className="grid grid-cols-2 gap-3">
                 {visibleMenus.map((menu) => {
                   const isSoldOut = menu.is_sold_out;
                   return (
                     <div
                       key={menu.id}
-                      className={`flex flex-col justify-between rounded-2xl border p-3.5 transition ${
+                      className={`flex flex-col justify-between rounded-2xl border-2 p-4 transition ${
                         isSoldOut
                           ? 'border-[#E5E8EB] bg-[#F2F4F6] opacity-60'
-                          : 'border-[#E5E8EB]/80 bg-white shadow-[0_2px_10px_rgba(0,0,0,0.03)] hover:border-[#3182F6]'
+                          : 'border-[#E5E8EB] bg-white shadow-[0_2px_10px_rgba(0,0,0,0.03)]'
                       }`}
                     >
                       <div>
                         <div className="flex items-start justify-between gap-1">
                           <span
-                            className={`text-sm font-extrabold leading-snug ${
+                            className={`text-base sm:text-lg font-black leading-snug ${
                               isSoldOut
                                 ? 'line-through text-[#8B95A1]'
                                 : 'text-[#191F28]'
@@ -687,36 +839,36 @@ export default function CounterPosPage() {
                             {menu.name}
                           </span>
                           {menu.is_new && !isSoldOut && (
-                            <span className="shrink-0 rounded-md bg-[#E8F3FF] px-1.5 py-0.5 text-[9px] font-black text-[#3182F6]">
+                            <span className="shrink-0 rounded-lg bg-[#E8F3FF] px-2 py-0.5 text-[11px] font-black text-[#3182F6]">
                               NEW
                             </span>
                           )}
                         </div>
-                        <p className="mt-1 text-xs font-bold text-[#4E5968]">
+                        <p className="mt-1 text-sm font-extrabold text-[#4E5968]">
                           {formatCurrency(menu.price)}
                         </p>
                       </div>
 
-                      <div className="mt-3">
+                      <div className="mt-3.5">
                         {isSoldOut ? (
-                          <div className="w-full rounded-xl bg-[#FFEEEE] py-1.5 text-center text-xs font-extrabold text-[#F04452]">
+                          <div className="w-full rounded-xl bg-[#F2F4F6] py-3 text-center text-sm font-extrabold text-[#8B95A1]">
                             품절됨
                           </div>
                         ) : menu.has_temp_option ? (
-                          <div className="grid grid-cols-2 gap-1.5">
+                          <div className="grid grid-cols-2 gap-2">
                             <button
                               type="button"
                               onClick={() => addMenuToPosCart(menu, 'ICE')}
-                              className="flex items-center justify-center gap-1 rounded-xl bg-[#E8F3FF] py-2 text-xs font-extrabold text-[#3182F6] transition hover:bg-[#3182F6] hover:text-white active:scale-95"
+                              className="flex items-center justify-center gap-1 rounded-xl bg-[#E8F3FF] py-3 text-sm font-black text-[#3182F6] transition hover:bg-[#3182F6] hover:text-white active:scale-95"
                             >
-                              <Snowflake className="h-3 w-3" /> ICE
+                              <Snowflake className="h-4 w-4" /> ICE
                             </button>
                             <button
                               type="button"
                               onClick={() => addMenuToPosCart(menu, 'HOT')}
-                              className="flex items-center justify-center gap-1 rounded-xl bg-[#FFEEEE] py-2 text-xs font-extrabold text-[#F04452] transition hover:bg-[#F04452] hover:text-white active:scale-95"
+                              className="flex items-center justify-center gap-1 rounded-xl bg-[#F2F4F6] py-3 text-sm font-black text-[#4E5968] transition hover:bg-[#3182F6] hover:text-white active:scale-95"
                             >
-                              <Flame className="h-3 w-3" /> HOT
+                              <Flame className="h-4 w-4" /> HOT
                             </button>
                           </div>
                         ) : (
@@ -725,7 +877,7 @@ export default function CounterPosPage() {
                             onClick={() =>
                               addMenuToPosCart(menu, menu.default_temp)
                             }
-                            className="w-full rounded-xl bg-[#F2F4F6] py-2 text-xs font-extrabold text-[#191F28] transition hover:bg-[#3182F6] hover:text-white active:scale-95"
+                            className="w-full rounded-xl bg-[#E8F3FF] py-3 text-sm font-black text-[#3182F6] transition hover:bg-[#3182F6] hover:text-white active:scale-95"
                           >
                             + 담기 (
                             {menu.default_temp === 'NONE'
@@ -741,56 +893,56 @@ export default function CounterPosPage() {
               </div>
             </div>
 
-            {/* 좌측 하단: 담긴 메뉴 & 이름/전체 휴대폰번호/결제방식 입력 */}
+            {/* 좌측 하단: 담긴 메뉴 & 결제수단 선택 */}
             <form
               onSubmit={handleCreatePosOrder}
-              className="border-t border-[#E5E8EB] bg-white p-4"
+              className="border-t-2 border-[#E5E8EB] bg-white p-4"
             >
               {posCart.length > 0 ? (
-                <div className="mb-3 max-h-32 space-y-1.5 overflow-y-auto rounded-2xl bg-[#F2F4F6] p-3">
+                <div className="mb-3 max-h-40 space-y-2 overflow-y-auto rounded-2xl bg-[#F2F4F6] p-3">
                   {posCart.map((item) => (
                     <div
                       key={item.cartKey}
-                      className="flex items-center justify-between text-xs"
+                      className="flex items-center justify-between rounded-xl bg-white px-3 py-2 shadow-2xs"
                     >
-                      <div className="flex items-center gap-1.5">
-                        <span className="font-extrabold text-[#191F28]">
-                          {item.menu.name}
-                        </span>
+                      <div className="flex items-center gap-2">
                         {item.temp_option !== 'NONE' && (
                           <span
-                            className={`rounded-md px-1.5 py-0.5 text-[10px] font-black ${
+                            className={`rounded-lg px-2 py-0.5 text-xs font-black ${
                               item.temp_option === 'HOT'
-                                ? 'bg-[#FFEEEE] text-[#F04452]'
+                                ? 'bg-[#F2F4F6] text-[#4E5968]'
                                 : 'bg-[#E8F3FF] text-[#3182F6]'
                             }`}
                           >
                             {item.temp_option}
                           </span>
                         )}
+                        <span className="text-sm sm:text-base font-black text-[#191F28]">
+                          {item.menu.name}
+                        </span>
                       </div>
 
-                      <div className="flex items-center gap-2">
-                        <div className="flex items-center rounded-lg bg-white shadow-2xs">
+                      <div className="flex items-center gap-2.5">
+                        <div className="flex items-center rounded-xl bg-[#F2F4F6] p-0.5">
                           <button
                             type="button"
                             onClick={() => updatePosCartQty(item.cartKey, -1)}
-                            className="px-1.5 py-1 text-[#4E5968] hover:text-[#191F28]"
+                            className="flex h-8 w-8 items-center justify-center rounded-lg bg-white text-[#191F28] shadow-2xs active:scale-95"
                           >
-                            <Minus className="h-3 w-3" />
+                            <Minus className="h-4 w-4" />
                           </button>
-                          <span className="w-5 text-center font-black text-[#191F28]">
+                          <span className="w-7 text-center text-base font-black text-[#191F28]">
                             {item.quantity}
                           </span>
                           <button
                             type="button"
                             onClick={() => updatePosCartQty(item.cartKey, 1)}
-                            className="px-1.5 py-1 text-[#4E5968] hover:text-[#191F28]"
+                            className="flex h-8 w-8 items-center justify-center rounded-lg bg-white text-[#191F28] shadow-2xs active:scale-95"
                           >
-                            <Plus className="h-3 w-3" />
+                            <Plus className="h-4 w-4" />
                           </button>
                         </div>
-                        <span className="w-14 text-right font-bold text-[#191F28]">
+                        <span className="w-16 text-right text-sm font-extrabold text-[#191F28]">
                           {formatCurrency(item.menu.price * item.quantity)}
                         </span>
                         <button
@@ -798,81 +950,66 @@ export default function CounterPosPage() {
                           onClick={() =>
                             updatePosCartQty(item.cartKey, -item.quantity)
                           }
-                          className="text-[#F04452]"
+                          className="p-1 text-[#8B95A1] hover:text-[#4E5968]"
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          <Trash2 className="h-4 w-4" />
                         </button>
                       </div>
                     </div>
                   ))}
                 </div>
               ) : (
-                <div className="mb-3 rounded-2xl bg-[#F2F4F6] py-3 text-center text-xs font-semibold text-[#8B95A1]">
-                  위 메뉴를 터치하면 여기에 담깁니다
+                <div className="mb-3 rounded-2xl bg-[#F2F4F6] py-3.5 text-center text-sm font-bold text-[#8B95A1]">
+                  메뉴를 선택해 주세요
                 </div>
               )}
 
-              <div className="grid grid-cols-12 gap-2">
-                <div className="col-span-3">
-                  <input
-                    type="text"
-                    required
-                    placeholder="주문자 이름"
-                    value={customerName}
-                    onChange={(e) => setCustomerName(e.target.value)}
-                    className="w-full rounded-xl border border-[#E5E8EB] bg-[#F9FAFB] px-3 py-2.5 text-xs font-bold text-[#191F28] focus:border-[#3182F6] focus:bg-white focus:outline-none"
-                  />
-                </div>
-                <div className="col-span-5">
-                  <input
-                    type="tel"
-                    inputMode="numeric"
-                    maxLength={13}
-                    required
-                    placeholder="010-1234-5678"
-                    value={phone}
-                    onChange={(e) =>
-                      setPhone(formatPhoneNumber(e.target.value))
-                    }
-                    className="w-full rounded-xl border border-[#E5E8EB] bg-[#F9FAFB] px-3 py-2.5 text-xs font-black tracking-wide text-[#191F28] focus:border-[#3182F6] focus:bg-white focus:outline-none"
-                  />
-                </div>
-                <div className="col-span-4 grid grid-cols-2 gap-1 rounded-xl bg-[#F2F4F6] p-1">
-                  <button
-                    type="button"
-                    onClick={() => setPaymentMethod('cash')}
-                    className={`rounded-lg py-1.5 text-xs font-extrabold transition ${
-                      paymentMethod === 'cash'
-                        ? 'bg-white text-[#191F28] shadow-2xs'
-                        : 'text-[#8B95A1]'
-                    }`}
-                  >
-                    현금
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPaymentMethod('transfer')}
-                    className={`rounded-lg py-1.5 text-xs font-extrabold transition ${
-                      paymentMethod === 'transfer'
-                        ? 'bg-[#3182F6] text-white shadow-2xs'
-                        : 'text-[#8B95A1]'
-                    }`}
-                  >
-                    계좌이체
-                  </button>
-                </div>
+              {/* 결제수단 3버튼 (Toss 블루 & 화이트 톤온톤) */}
+              <div className="mb-2.5 grid grid-cols-3 gap-2 rounded-2xl bg-[#F2F4F6] p-1.5">
+                <button
+                  type="button"
+                  onClick={() => setPaymentMethod('cash')}
+                  className={`rounded-xl py-3 text-base font-black transition ${
+                    paymentMethod === 'cash'
+                      ? 'bg-[#3182F6] text-white shadow-xs'
+                      : 'bg-white text-[#4E5968] hover:bg-[#E8F3FF] hover:text-[#3182F6]'
+                  }`}
+                >
+                  현금
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPaymentMethod('transfer')}
+                  className={`rounded-xl py-3 text-base font-black transition ${
+                    paymentMethod === 'transfer'
+                      ? 'bg-[#3182F6] text-white shadow-xs'
+                      : 'bg-white text-[#4E5968] hover:bg-[#E8F3FF] hover:text-[#3182F6]'
+                  }`}
+                >
+                  계좌
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPaymentMethod('coupon')}
+                  className={`rounded-xl py-3 text-base font-black transition ${
+                    paymentMethod === 'coupon'
+                      ? 'bg-[#3182F6] text-white shadow-xs'
+                      : 'bg-white text-[#4E5968] hover:bg-[#E8F3FF] hover:text-[#3182F6]'
+                  }`}
+                >
+                  쿠폰
+                </button>
               </div>
 
               <button
                 type="submit"
                 disabled={submittingOrder || posCart.length === 0}
-                className="mt-2.5 flex w-full items-center justify-between rounded-2xl bg-[#3182F6] px-5 py-3.5 text-sm font-extrabold text-white shadow-sm transition hover:bg-[#1B64DA] disabled:cursor-not-allowed disabled:bg-[#E5E8EB] disabled:text-[#8B95A1]"
+                className="flex w-full items-center justify-between rounded-2xl bg-[#3182F6] px-6 py-4 text-lg font-black text-white shadow-md transition hover:bg-[#1B64DA] active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-[#E5E8EB] disabled:text-[#8B95A1]"
               >
                 <span>
-                  카운터 주문 접수 ({posCart.reduce((s, i) => s + i.quantity, 0)}
-                  잔/개)
+                  접수 ({posCart.reduce((s, i) => s + i.quantity, 0)}잔)
                 </span>
-                <span className="text-base font-black text-white">
+                <span className="text-xl font-black text-white">
                   {formatCurrency(posTotalAmount)}
                 </span>
               </button>
@@ -881,14 +1018,14 @@ export default function CounterPosPage() {
         )}
 
         {/* ==================================================================
-            [우측 영역] 실시간 주문 대기열 & 손님 알림 전송 (패드 상태에 따라 7 cols 또는 12 cols 전체 확장)
+            [우측 영역] 실시간 주문 대기열 & 손님 알림 전송 (어르신 맞춤형 큼직한 글씨·버튼)
         ================================================================== */}
         <section
-          className={`flex flex-col overflow-hidden bg-[#F2F4F6] transition-all duration-300 ${
+          className={`relative flex flex-col overflow-hidden bg-[#F2F4F6] transition-all duration-300 ${
             isDirectOrderOpen ? 'lg:col-span-7' : 'lg:col-span-12'
           }`}
         >
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5E8EB] bg-white px-5 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[#E5E8EB] bg-white px-5 py-3">
             <div className="flex flex-wrap items-center gap-2">
               <div className="flex items-center gap-1 rounded-2xl bg-[#F2F4F6] p-1">
                 <button
@@ -897,15 +1034,15 @@ export default function CounterPosPage() {
                     setQueueTab('active');
                     setSelectedOrderIds([]);
                   }}
-                  className={`flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-extrabold transition ${
+                  className={`flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm sm:text-base font-black transition ${
                     queueTab === 'active'
                       ? 'bg-white text-[#191F28] shadow-2xs'
                       : 'text-[#8B95A1] hover:text-[#4E5968]'
                   }`}
                 >
-                  <Clock className="h-3.5 w-3.5 text-[#3182F6]" />
+                  <Clock className="h-4 w-4 text-[#3182F6]" />
                   대기열
-                  <span className="rounded-full bg-[#3182F6] px-2 py-0.5 text-[11px] font-black text-white">
+                  <span className="rounded-full bg-[#3182F6] px-2.5 py-0.5 text-xs font-black text-white">
                     {activeOrders.length}
                   </span>
                 </button>
@@ -916,14 +1053,14 @@ export default function CounterPosPage() {
                     setQueueTab('completed');
                     setSelectedOrderIds([]);
                   }}
-                  className={`flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-extrabold transition ${
+                  className={`flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-sm sm:text-base font-black transition ${
                     queueTab === 'completed'
-                      ? 'bg-white text-[#00A859] shadow-2xs'
+                      ? 'bg-white text-[#3182F6] shadow-2xs'
                       : 'text-[#8B95A1] hover:text-[#4E5968]'
                   }`}
                 >
-                  <CheckCircle2 className="h-3.5 w-3.5" />
-                  완료됨 ({completedOrders.length})
+                  <CheckCircle2 className="h-4 w-4" />
+                  완료 ({completedOrders.length})
                 </button>
 
                 <button
@@ -932,47 +1069,25 @@ export default function CounterPosPage() {
                     setQueueTab('cancelled');
                     setSelectedOrderIds([]);
                   }}
-                  className={`flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-extrabold transition ${
+                  className={`flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-sm sm:text-base font-black transition ${
                     queueTab === 'cancelled'
-                      ? 'bg-white text-[#F04452] shadow-2xs'
+                      ? 'bg-white text-[#3182F6] shadow-2xs'
                       : 'text-[#8B95A1] hover:text-[#4E5968]'
                   }`}
                 >
-                  <XCircle className="h-3.5 w-3.5" />
-                  취소됨 ({cancelledOrders.length})
+                  <XCircle className="h-4 w-4" />
+                  취소 ({cancelledOrders.length})
                 </button>
               </div>
-
-              {displayedOrders.length > 0 && (
-                <button
-                  type="button"
-                  onClick={handleToggleSelectAll}
-                  className={`inline-flex items-center gap-1.5 rounded-2xl px-3.5 py-2 text-xs font-extrabold transition ${
-                    isAllDisplayedSelected
-                      ? 'bg-[#E8F3FF] text-[#3182F6]'
-                      : 'bg-[#F2F4F6] text-[#4E5968] hover:bg-[#E5E8EB]'
-                  }`}
-                >
-                  {isAllDisplayedSelected ? (
-                    <CheckSquare className="h-3.5 w-3.5 text-[#3182F6]" />
-                  ) : (
-                    <Square className="h-3.5 w-3.5 text-[#8B95A1]" />
-                  )}
-                  {isAllDisplayedSelected ? '전체 해제' : '전체 선택'}
-                </button>
-              )}
             </div>
 
             <div className="flex items-center gap-3">
               {/* 주문 카드 크기 조절 스위치 */}
               <div className="flex items-center gap-1 rounded-2xl bg-[#F2F4F6] p-1">
-                <span className="px-2 text-[11px] font-bold text-[#8B95A1]">
-                  크기
-                </span>
                 {(
                   [
                     { key: 'compact', label: '작게' },
-                    { key: 'normal', label: '보통' },
+                    { key: 'normal', label: '기본' },
                     { key: 'large', label: '크게' },
                   ] as const
                 ).map((opt) => (
@@ -980,7 +1095,7 @@ export default function CounterPosPage() {
                     key={opt.key}
                     type="button"
                     onClick={() => handleChangeCardScale(opt.key)}
-                    className={`rounded-xl px-2.5 py-1 text-xs font-extrabold transition ${
+                    className={`rounded-xl px-3 py-1.5 text-xs sm:text-sm font-extrabold transition ${
                       cardScale === opt.key
                         ? 'bg-white text-[#3182F6] shadow-2xs'
                         : 'text-[#8B95A1] hover:text-[#4E5968]'
@@ -991,9 +1106,9 @@ export default function CounterPosPage() {
                 ))}
               </div>
 
-              <div className="hidden text-right text-xs font-bold text-[#4E5968] sm:block">
-                오늘 누적:{' '}
-                <strong className="text-[#3182F6]">
+              <div className="hidden text-right text-sm font-bold text-[#4E5968] xl:block">
+                매출:{' '}
+                <strong className="text-base font-black text-[#3182F6]">
                   {formatCurrency(
                     completedOrders.reduce((s, o) => s + o.total_amount, 0)
                   )}
@@ -1002,101 +1117,255 @@ export default function CounterPosPage() {
             </div>
           </div>
 
-          {/* 선택된 주문이 있을 때 나타나는 상단 고정 일괄 처리 액션 바 (Toss Floating Bar 톤) */}
-          {validSelectedIds.length > 0 && (
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#3182F6]/20 bg-[#191F28] px-5 py-3 text-white shadow-md">
-              <div className="flex items-center gap-2">
-                <span className="rounded-xl bg-[#3182F6] px-2.5 py-1 text-xs font-extrabold text-white">
-                  {validSelectedIds.length}건 선택됨
-                </span>
-                <span className="text-xs font-semibold text-slate-300">
-                  {displayedOrders
-                    .filter((o) => validSelectedIds.includes(o.id))
-                    .map((o) => `#${o.order_number}`)
-                    .join(', ')}
-                </span>
-              </div>
+          {/* 상단 실시간 제조 요약 바: 지금 만들어야 할 전체 남은 음료를 메뉴별로 합산 표시 (터치 시 해당 주문 하이라이트) */}
+          {queueTab === 'active' && remainingDrinksSummary.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 border-b border-[#E5E8EB] bg-[#F8FAFC] px-5 py-2.5">
+              <span className="inline-flex items-center gap-1.5 rounded-xl bg-[#3182F6] px-3 py-1.5 text-xs sm:text-sm font-black text-white shadow-2xs">
+                <Coffee className="h-4 w-4" />
+                남은 제조 {totalRemainingCups}잔
+              </span>
 
               <div className="flex flex-wrap items-center gap-1.5">
-                {queueTab === 'active' ? (
-                  <>
+                {remainingDrinksSummary.map((drink) => {
+                  const isHighlighted = highlightedMenuKey === drink.key;
+                  return (
                     <button
+                      key={drink.key}
                       type="button"
-                      disabled={bulkUpdating}
-                      onClick={() => handleBulkUpdateStatus('preparing')}
-                      className="inline-flex items-center gap-1 rounded-xl bg-[#F59E0B] px-3 py-2 text-xs font-extrabold text-white transition hover:bg-[#D97706] disabled:opacity-50"
+                      onClick={() =>
+                        setHighlightedMenuKey((prev) =>
+                          prev === drink.key ? null : drink.key
+                        )
+                      }
+                      title="누르면 이 메뉴가 포함된 주문 블록만 강조됩니다"
+                      className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs sm:text-sm font-black transition active:scale-95 ${
+                        isHighlighted
+                          ? 'border-[#3182F6] bg-[#3182F6] text-white shadow-xs'
+                          : 'border-[#D1D6DB] bg-white text-[#191F28] hover:border-[#3182F6] hover:bg-[#E8F3FF]'
+                      }`}
                     >
-                      <Play className="h-3.5 w-3.5" />
-                      일괄 제조중
+                      {drink.tempOption !== 'NONE' && (
+                        <span
+                          className={`rounded-md px-1.5 py-0.5 text-[11px] font-black ${
+                            isHighlighted
+                              ? 'bg-white/20 text-white'
+                              : drink.tempOption === 'HOT'
+                                ? 'bg-[#F2F4F6] text-[#4E5968]'
+                                : 'bg-[#E8F3FF] text-[#3182F6]'
+                          }`}
+                        >
+                          {drink.tempOption}
+                        </span>
+                      )}
+                      <span>{drink.menuName}</span>
+                      <span
+                        className={`rounded-lg px-2 py-0.5 text-xs sm:text-sm font-black ${
+                          isHighlighted
+                            ? 'bg-white text-[#3182F6]'
+                            : 'bg-[#E8F3FF] text-[#3182F6]'
+                        }`}
+                      >
+                        {drink.quantity}
+                      </span>
                     </button>
-                    <button
-                      type="button"
-                      disabled={bulkUpdating}
-                      onClick={() => handleBulkUpdateStatus('ready')}
-                      className="inline-flex items-center gap-1 rounded-xl bg-[#3182F6] px-3 py-2 text-xs font-extrabold text-white transition hover:bg-[#1B64DA] disabled:opacity-50"
-                    >
-                      <BellRing className="h-3.5 w-3.5" />
-                      일괄 완료·호출
-                    </button>
-                    <button
-                      type="button"
-                      disabled={bulkUpdating}
-                      onClick={() => handleBulkUpdateStatus('completed')}
-                      className="inline-flex items-center gap-1 rounded-xl bg-[#00C471] px-3.5 py-2 text-xs font-extrabold text-white transition hover:bg-[#00A859] disabled:opacity-50"
-                    >
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      일괄 전달완료
-                    </button>
-                    <button
-                      type="button"
-                      disabled={bulkUpdating}
-                      onClick={() => handleBulkUpdateStatus('cancelled')}
-                      className="inline-flex items-center gap-1 rounded-xl bg-[#F04452]/20 px-2.5 py-2 text-xs font-extrabold text-[#FF8A93] transition hover:bg-[#F04452]/30 disabled:opacity-50"
-                    >
-                      <XCircle className="h-3.5 w-3.5" />
-                      일괄 취소
-                    </button>
-                  </>
-                ) : (
+                  );
+                })}
+
+                {highlightedMenuKey && (
+                  <button
+                    type="button"
+                    onClick={() => setHighlightedMenuKey(null)}
+                    className="rounded-xl bg-[#F2F4F6] px-2.5 py-1.5 text-xs font-extrabold text-[#6B7684] hover:bg-[#E5E8EB]"
+                  >
+                    필터 해제
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* 하단 고정 플로팅 컨트롤 독: [전체 선택]과 일괄 처리 버튼들이 한곳에 모여 손가락 동선이 겹치지 않음 */}
+          {displayedOrders.length > 0 && (
+            <div className="pointer-events-none absolute inset-x-0 bottom-5 z-30 flex justify-center px-4">
+              <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-[28px] border border-[#D1D6DB] bg-white/95 px-4 py-3 text-[#191F28] shadow-[0_14px_40px_rgba(25,31,40,0.14)] backdrop-blur-md">
+                {/* 1. 전체 선택 / 전체 해제 버튼 (항상 하단 독 좌측에 고정) */}
+                <button
+                  type="button"
+                  onClick={handleToggleSelectAll}
+                  className={`inline-flex items-center gap-2 rounded-2xl px-4 py-3 text-base font-black transition active:scale-95 ${
+                    isAllDisplayedSelected
+                      ? 'bg-[#E8F3FF] text-[#3182F6]'
+                      : 'bg-[#F2F4F6] text-[#4E5968] hover:bg-[#E5E8EB]'
+                  }`}
+                >
+                  {isAllDisplayedSelected ? (
+                    <CheckSquare className="h-5 w-5 text-[#3182F6]" />
+                  ) : (
+                    <Square className="h-5 w-5 text-[#8B95A1]" />
+                  )}
+                  <span>{isAllDisplayedSelected ? '전체 해제' : '전체 선택'}</span>
+                </button>
+
+                {/* 신규 접수(pending) 주문이 있고 아직 선택 전일 때 바로 옆에 주황색 수락 버튼 표시 */}
+                {pendingOrders.length > 0 && validSelectedIds.length === 0 && (
                   <button
                     type="button"
                     disabled={bulkUpdating}
-                    onClick={() => handleBulkUpdateStatus('pending')}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#3182F6] px-3.5 py-2 text-xs font-extrabold text-white transition hover:bg-[#1B64DA] disabled:opacity-50"
+                    onClick={handleAcceptAllPendingOrders}
+                    className="inline-flex items-center gap-1.5 rounded-2xl bg-[#F59E0B] px-5 py-3 text-base font-black text-white shadow-xs transition hover:bg-[#D97706] active:scale-95 disabled:opacity-50 animate-pulse"
                   >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                    선택 주문 일괄 대기열로 복구
+                    <BellRing className="h-5 w-5" />
+                    <span>신규 {pendingOrders.length}건 수락</span>
                   </button>
                 )}
 
-                <button
-                  type="button"
-                  onClick={() => setSelectedOrderIds([])}
-                  className="ml-1 inline-flex items-center gap-1 rounded-xl bg-white/10 px-2.5 py-2 text-xs font-bold text-slate-200 hover:bg-white/20"
-                >
-                  <X className="h-3.5 w-3.5" />
-                  해제
-                </button>
+                {/* 2. 선택된 주문이 있을 때 바로 옆에 일괄 액션 버튼 노출 */}
+                {validSelectedIds.length > 0 && (
+                  <>
+                    <div className="mx-1 h-7 w-[1.5px] bg-[#E5E8EB]" />
+
+                    <span className="rounded-xl bg-[#E8F3FF] px-3.5 py-2 text-base font-black text-[#3182F6]">
+                      {validSelectedIds.length}건
+                    </span>
+
+                    {queueTab === 'active' ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={bulkUpdating}
+                          onClick={() => handleBulkUpdateStatus('preparing')}
+                          className="inline-flex items-center gap-1.5 rounded-2xl bg-[#E8F3FF] px-5 py-3 text-base font-black text-[#3182F6] transition hover:bg-[#D4E8FF] active:scale-95 disabled:opacity-50"
+                        >
+                          <Play className="h-4 w-4" />
+                          제조
+                        </button>
+                        <button
+                          type="button"
+                          disabled={bulkUpdating}
+                          onClick={() => handleBulkUpdateStatus('ready')}
+                          className="inline-flex items-center gap-1.5 rounded-2xl bg-[#E8FAF0] px-5 py-3 text-base font-black text-[#00A859] transition hover:bg-[#D1F5E1] active:scale-95 disabled:opacity-50"
+                        >
+                          <BellRing className="h-4 w-4" />
+                          호출
+                        </button>
+                        <button
+                          type="button"
+                          disabled={bulkUpdating}
+                          onClick={() => handleBulkUpdateStatus('completed')}
+                          className="inline-flex items-center gap-1.5 rounded-2xl bg-[#3182F6] px-5 py-3 text-base font-black text-white shadow-xs transition hover:bg-[#1B64DA] active:scale-95 disabled:opacity-50"
+                        >
+                          <CheckCircle2 className="h-4 w-4" />
+                          완료
+                        </button>
+                        {validSelectedIds.length === 1 && (
+                          <button
+                            type="button"
+                            disabled={bulkUpdating}
+                            onClick={() => {
+                              const targetOrder = displayedOrders.find(
+                                (o) => o.id === validSelectedIds[0]
+                              );
+                              if (targetOrder) setEditingOrder(targetOrder);
+                            }}
+                            className="inline-flex items-center gap-1.5 rounded-2xl bg-[#F2F4F6] px-4 py-3 text-base font-black text-[#4E5968] transition hover:bg-[#E5E8EB] active:scale-95 disabled:opacity-50"
+                          >
+                            <Edit3 className="h-4 w-4" />
+                            수정
+                          </button>
+                        )}
+                        {/* 취소 버튼: 길게 누르고 있으면(1.1초) 버튼 테두리가 한 바퀴 돌고 즉시 취소 */}
+                        <button
+                          type="button"
+                          disabled={bulkUpdating}
+                          onPointerDown={(e) => {
+                            e.preventDefault();
+                            startHoldCancel();
+                          }}
+                          onPointerUp={stopHoldCancel}
+                          onPointerLeave={stopHoldCancel}
+                          onPointerCancel={stopHoldCancel}
+                          onContextMenu={(e) => e.preventDefault()}
+                          title="길게 누르고 있으면 테두리가 한 바퀴 돌면서 주문이 취소됩니다"
+                          className={`relative inline-flex select-none items-center gap-1.5 overflow-hidden rounded-2xl px-4 py-3 text-base font-black transition disabled:opacity-50 ${
+                            isHoldingCancel
+                              ? 'scale-95 bg-[#FFEEEE] text-[#F04452]'
+                              : 'bg-[#F2F4F6] text-[#4E5968] hover:bg-[#E5E8EB]'
+                          }`}
+                        >
+                          {/* 버튼을 누르고 있을 때 테두리를 따라 한 바퀴 도는 SVG 프로그레스 링 */}
+                          <svg
+                            className="pointer-events-none absolute inset-0 h-full w-full"
+                            aria-hidden="true"
+                          >
+                            <rect
+                              x="1.5"
+                              y="1.5"
+                              width="calc(100% - 3px)"
+                              height="calc(100% - 3px)"
+                              rx="14"
+                              ry="14"
+                              fill="none"
+                              stroke="#F04452"
+                              strokeWidth="3"
+                              strokeLinecap="round"
+                              pathLength={100}
+                              strokeDasharray={100}
+                              strokeDashoffset={isHoldingCancel ? 0 : 100}
+                              style={{
+                                transition: isHoldingCancel
+                                  ? 'stroke-dashoffset 1100ms linear'
+                                  : 'stroke-dashoffset 150ms ease-out',
+                              }}
+                            />
+                          </svg>
+                          <XCircle className="h-4 w-4" />
+                          <span>취소</span>
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={bulkUpdating}
+                        onClick={() => handleBulkUpdateStatus('preparing')}
+                        className="inline-flex items-center gap-2 rounded-2xl bg-[#3182F6] px-5 py-3 text-base font-black text-white transition hover:bg-[#1B64DA] active:scale-95 disabled:opacity-50"
+                      >
+                        <RotateCcw className="h-4 w-4" />
+                        복구
+                      </button>
+                    )}
+
+                    {!isAllDisplayedSelected && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedOrderIds([])}
+                        className="inline-flex items-center gap-1 rounded-2xl bg-[#F2F4F6] px-4 py-3 text-base font-extrabold text-[#6B7684] hover:bg-[#E5E8EB]"
+                      >
+                        <X className="h-4 w-4" />
+                        해제
+                      </button>
+                    )}
+                  </>
+                )}
               </div>
             </div>
           )}
 
           {/* 대기열 카드 리스트 */}
-          <div className="flex-1 overflow-y-auto p-4 select-none">
+          <div className="flex-1 overflow-y-auto p-4 pb-28 select-none">
             {displayedOrders.length === 0 ? (
               <div className="flex h-full flex-col items-center justify-center rounded-[28px] bg-white p-12 text-center shadow-[0_4px_20px_rgba(0,0,0,0.03)]">
-                <div className="flex h-16 w-16 items-center justify-center rounded-3xl bg-[#F2F4F6] text-[#8B95A1]">
-                  <Coffee className="h-8 w-8" />
+                <div className="flex h-20 w-20 items-center justify-center rounded-3xl bg-[#F2F4F6] text-[#8B95A1]">
+                  <Coffee className="h-10 w-10" />
                 </div>
-                <p className="mt-4 text-base font-extrabold text-[#4E5968]">
+                <p className="mt-4 text-xl font-black text-[#4E5968]">
                   {queueTab === 'active'
-                    ? '현재 대기 중인 주문이 없어요'
+                    ? '현재 대기 중인 주문이 없습니다'
                     : queueTab === 'completed'
-                      ? '아직 완료된 주문이 없어요'
-                      : '취소된 주문이 없어요'}
+                      ? '아직 완료된 주문이 없습니다'
+                      : '취소된 주문이 없습니다'}
                 </p>
-                <p className="mt-1 text-xs font-medium text-[#8B95A1]">
-                  손님이 QR로 주문하거나 좌측 패드에서 주문을 넣으면 바로 나타납니다
+                <p className="mt-2 text-sm font-bold text-[#8B95A1]">
+                  손님이 QR로 주문하거나 상단 [+ 카운터 직접 주문]을 눌러 접수하면 여기에 크게 표시됩니다
                 </p>
               </div>
             ) : (
@@ -1104,33 +1373,76 @@ export default function CounterPosPage() {
                 className={`grid ${
                   isDirectOrderOpen
                     ? cardScale === 'compact'
-                      ? 'grid-cols-1 gap-3 md:grid-cols-2 2xl:grid-cols-3'
+                      ? 'grid-cols-2 gap-2.5 xl:grid-cols-3'
                       : cardScale === 'large'
                         ? 'grid-cols-1 gap-5'
                         : 'grid-cols-1 gap-4 xl:grid-cols-2'
                     : cardScale === 'compact'
-                      ? 'grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4'
+                      ? 'grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5'
                       : cardScale === 'large'
-                        ? 'grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-2'
-                        : 'grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3'
+                        ? 'grid-cols-1 gap-5 md:grid-cols-2'
+                        : 'grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3'
                 }`}
               >
-                {displayedOrders.map((order) => {
-                  const totalCups = order.items.reduce(
-                    (sum, i) => sum + i.quantity,
-                    0
-                  );
-                  const orderTime = new Date(
-                    order.created_at
-                  ).toLocaleTimeString('ko-KR', {
-                    hour: '2-digit',
-                    minute: '2-digit',
-                  });
+                {displayedOrders.map((order, idx) => {
                   const isActive =
                     order.status === 'pending' ||
                     order.status === 'preparing' ||
                     order.status === 'ready';
+                  const isPending = order.status === 'pending';
+                  const isReadyGreen = order.status === 'ready';
                   const isSelected = validSelectedIds.includes(order.id);
+
+                  const elapsedMins = Math.max(
+                    0,
+                    Math.floor(
+                      (nowMs - new Date(order.created_at).getTime()) / 60000
+                    )
+                  );
+
+                  // 상단 요약 바에서 특정 메뉴를 클릭했을 때 해당 메뉴가 포함된 주문인지 여부
+                  const hasHighlightedMenu =
+                    !highlightedMenuKey ||
+                    order.items.some(
+                      (i) =>
+                        `${i.temp_option}|${i.menu_name}` === highlightedMenuKey
+                    );
+
+                  // 1. 접수가 필요한 신규 주문(pending) -> 주황 테마
+                  // 2. 제조완료/호출됨(ready 또는 모든 음료 체크 완료) -> 초록 테마
+                  // 3. 제조 중(preparing) -> 토스 화이트 & 블루 테마
+                  const cardContainerStyle = isPending
+                    ? isSelected
+                      ? 'border-[#D97706] bg-[#FFF3C4] shadow-[0_10px_28px_rgba(245,158,11,0.25)] ring-2 ring-[#F59E0B]/40'
+                      : 'border-[#F59E0B] bg-[#FFF9EB] shadow-[0_8px_24px_rgba(245,158,11,0.18)] ring-2 ring-[#F59E0B]/20'
+                    : isReadyGreen
+                      ? isSelected
+                        ? 'border-[#00A859] bg-[#D1F5E1] shadow-[0_10px_28px_rgba(0,196,113,0.22)] ring-2 ring-[#00C471]/40'
+                        : 'border-[#00C471] bg-[#ECFDF5] shadow-[0_6px_20px_rgba(0,196,113,0.14)] ring-1 ring-[#00C471]/20'
+                      : isSelected
+                        ? 'border-[#3182F6] bg-[#F4F8FF] shadow-[0_10px_28px_rgba(49,130,246,0.18)] ring-2 ring-[#3182F6]/25'
+                        : !isActive
+                          ? 'border-transparent bg-white opacity-85 shadow-[0_2px_12px_rgba(0,0,0,0.03)]'
+                          : idx === 0
+                            ? 'border-[#3182F6] bg-white shadow-[0_8px_24px_rgba(49,130,246,0.14)] ring-1 ring-[#3182F6]/20'
+                            : 'border-[#E5E8EB] bg-white shadow-[0_2px_12px_rgba(0,0,0,0.03)]';
+
+                  const highlightFilterStyle =
+                    highlightedMenuKey && isActive
+                      ? hasHighlightedMenu
+                        ? 'ring-4 ring-[#3182F6]'
+                        : 'opacity-35'
+                      : '';
+
+                  const numberBadgeStyle = isPending
+                    ? 'bg-[#F59E0B] text-white'
+                    : isReadyGreen
+                      ? 'bg-[#00C471] text-white'
+                      : !isActive
+                        ? 'bg-[#F2F4F6] text-[#6B7684]'
+                        : idx === 0
+                          ? 'bg-[#3182F6] text-white'
+                          : 'bg-[#E8F3FF] text-[#1B64DA]';
 
                   return (
                     <div
@@ -1151,39 +1463,33 @@ export default function CounterPosPage() {
                           return prev.filter((id) => id !== order.id);
                         });
                       }}
-                      className={`cursor-pointer flex flex-col justify-between rounded-[24px] border-2 bg-white transition-all ${
+                      className={`relative overflow-hidden cursor-pointer flex flex-col justify-between border-2 transition-all ${
                         cardScale === 'compact'
-                          ? 'p-3.5'
+                          ? 'rounded-2xl p-2.5'
                           : cardScale === 'large'
-                            ? 'p-6'
-                            : 'p-5'
-                      } ${
-                        isSelected
-                          ? 'border-[#3182F6] bg-[#F4F8FF] shadow-[0_8px_28px_rgba(49,130,246,0.16)] ring-2 ring-[#3182F6]/25'
-                          : order.status === 'ready'
-                            ? 'border-[#00C471] shadow-[0_4px_20px_rgba(0,196,113,0.1)]'
-                            : order.status === 'preparing'
-                              ? 'border-[#F59E0B] shadow-[0_4px_20px_rgba(245,158,11,0.08)]'
-                              : order.status === 'pending'
-                                ? 'border-transparent shadow-[0_4px_20px_rgba(0,0,0,0.05)] hover:border-[#D1D6DB]'
-                                : order.status === 'completed'
-                                  ? 'border-transparent opacity-90 shadow-[0_2px_12px_rgba(0,0,0,0.03)]'
-                                  : 'border-transparent opacity-75 shadow-[0_2px_12px_rgba(0,0,0,0.03)]'
-                      }`}
+                            ? 'rounded-[28px] p-6'
+                            : 'rounded-[24px] p-4'
+                      } ${cardContainerStyle} ${highlightFilterStyle}`}
                     >
                       <div>
                         <div
-                          className={`flex items-start justify-between gap-2 border-b border-[#F2F4F6] ${
+                          className={`flex items-start justify-between gap-1.5 border-b ${
+                            isPending
+                              ? 'border-[#FDE68A]'
+                              : isReadyGreen
+                                ? 'border-[#A7F3D0]'
+                                : 'border-[#F2F4F6]'
+                          } ${
                             cardScale === 'compact'
-                              ? 'pb-2.5'
+                              ? 'pb-2'
                               : cardScale === 'large'
                                 ? 'pb-4'
-                                : 'pb-3.5'
+                                : 'pb-3'
                           }`}
                         >
-                          <div>
+                          <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-center gap-1.5">
-                              {/* 체크박스 (보이는 상태 유지 + 카드 빈 공간 클릭/드래그 모두 작동) */}
+                              {/* 체크박스 */}
                               <button
                                 type="button"
                                 onPointerDown={(e) => {
@@ -1196,109 +1502,183 @@ export default function CounterPosPage() {
                                 }}
                                 onClick={(e) => e.stopPropagation()}
                                 title="체크박스를 누르거나 카드 빈 영역을 터치해 선택"
-                                className={`flex items-center justify-center rounded-lg border-2 transition ${
-                                  cardScale === 'large'
-                                    ? 'h-7 w-7'
-                                    : 'h-6 w-6'
+                                className={`flex shrink-0 items-center justify-center border-2 transition ${
+                                  cardScale === 'compact'
+                                    ? 'h-5 w-5 rounded-md'
+                                    : cardScale === 'large'
+                                      ? 'h-8 w-8 rounded-xl'
+                                      : 'h-7 w-7 rounded-xl'
                                 } ${
                                   isSelected
-                                    ? 'border-[#3182F6] bg-[#3182F6] text-white shadow-2xs'
-                                    : 'border-[#D1D6DB] bg-white text-transparent hover:border-[#3182F6]'
+                                    ? isPending
+                                      ? 'border-[#D97706] bg-[#D97706] text-white shadow-2xs'
+                                      : isReadyGreen
+                                        ? 'border-[#00A859] bg-[#00A859] text-white shadow-2xs'
+                                        : 'border-[#3182F6] bg-[#3182F6] text-white shadow-2xs'
+                                    : isPending
+                                      ? 'border-[#F59E0B] bg-white text-transparent hover:border-[#D97706]'
+                                      : isReadyGreen
+                                        ? 'border-[#00C471] bg-white text-transparent hover:border-[#00A859]'
+                                        : 'border-[#D1D6DB] bg-white text-transparent hover:border-[#3182F6]'
                                 }`}
                               >
-                                <Check className="h-4 w-4 stroke-[3]" />
+                                <Check
+                                  className={`${
+                                    cardScale === 'compact'
+                                      ? 'h-3.5 w-3.5'
+                                      : 'h-4 w-4'
+                                  } stroke-[3]`}
+                                />
                               </button>
 
+                              {/* 직관적인 순서 / 접수필요 / 제조완료 배지 */}
+                              {isActive && (
+                                <span
+                                  className={`rounded-lg font-black ${
+                                    cardScale === 'compact'
+                                      ? 'px-1.5 py-0.5 text-[11px]'
+                                      : cardScale === 'large'
+                                        ? 'px-3.5 py-1.5 text-base rounded-xl'
+                                        : 'px-2.5 py-1 text-xs rounded-xl'
+                                  } ${
+                                    isPending
+                                      ? 'bg-[#F59E0B] text-white animate-pulse'
+                                      : isReadyGreen
+                                        ? 'bg-[#00C471] text-white'
+                                        : idx === 0
+                                          ? 'bg-[#3182F6] text-white'
+                                          : idx === 1
+                                            ? 'bg-[#D4E8FF] text-[#1B64DA]'
+                                            : 'bg-[#F2F4F6] text-[#4E5968]'
+                                  }`}
+                                >
+                                  {isPending
+                                    ? cardScale === 'compact'
+                                      ? '접수필요'
+                                      : '🔔 접수 필요'
+                                    : isReadyGreen
+                                      ? order.status === 'ready'
+                                        ? '호출됨'
+                                        : '제조완료'
+                                      : idx === 0
+                                        ? cardScale === 'compact'
+                                          ? '1순위'
+                                          : '1순위 · 먼저'
+                                        : idx === 1
+                                          ? cardScale === 'compact'
+                                            ? '2순위'
+                                            : '2순위 · 다음'
+                                          : `${idx + 1}순위`}
+                                </span>
+                              )}
+
+                              {/* 주문번호 */}
                               <span
-                                className={`rounded-xl bg-[#191F28] font-black text-white ${
+                                className={`rounded-lg font-black transition-colors ${numberBadgeStyle} ${
                                   cardScale === 'compact'
-                                    ? 'px-2.5 py-0.5 text-xs'
+                                    ? 'px-1.5 py-0.5 text-xs'
                                     : cardScale === 'large'
-                                      ? 'px-3.5 py-1 text-base'
-                                      : 'px-3 py-1 text-xs'
+                                      ? 'px-3.5 py-1.5 text-lg rounded-xl'
+                                      : 'px-2.5 py-1 text-sm rounded-xl'
                                 }`}
                               >
                                 #{order.order_number}
                               </span>
-                              <span
-                                className={`rounded-lg font-extrabold ${
-                                  cardScale === 'large'
-                                    ? 'px-2.5 py-1 text-xs'
-                                    : 'px-2 py-0.5 text-[11px]'
-                                } ${
-                                  order.status === 'pending'
-                                    ? 'bg-[#F2F4F6] text-[#4E5968]'
-                                    : order.status === 'preparing'
-                                      ? 'bg-[#FFF8E6] text-[#D97706]'
-                                      : order.status === 'ready'
-                                        ? 'bg-[#E8FAF0] text-[#00A859]'
-                                        : 'bg-[#F2F4F6] text-[#8B95A1]'
-                                }`}
-                              >
-                                {order.status === 'pending' && '신규 접수'}
-                                {order.status === 'preparing' && '제조 중'}
-                                {order.status === 'ready' && '픽업 호출됨'}
-                                {order.status === 'completed' && '전달 완료'}
-                                {order.status === 'cancelled' && '취소됨'}
-                              </span>
-                              <span className="text-[11px] font-semibold text-[#8B95A1]">
-                                {order.order_source === 'qr' ? 'QR' : '카운터'} ·{' '}
-                                {orderTime}
-                              </span>
+
+                              {/* 현재 제조 상태 (초록/신규가 아닐 때만 표시) */}
+                              {!isPending && !isReadyGreen && (
+                                <span
+                                  className={`rounded-lg font-black ${
+                                    cardScale === 'compact'
+                                      ? 'px-1.5 py-0.5 text-[10px]'
+                                      : cardScale === 'large'
+                                        ? 'px-3 py-1.5 text-sm rounded-xl'
+                                        : 'px-2 py-0.5 text-xs rounded-xl'
+                                  } ${
+                                    order.status === 'preparing'
+                                      ? 'bg-[#F2F4F6] text-[#4E5968]'
+                                      : 'bg-[#F2F4F6] text-[#8B95A1]'
+                                  }`}
+                                >
+                                  {order.status === 'preparing' && '제조중'}
+                                  {order.status === 'completed' && '완료'}
+                                  {order.status === 'cancelled' && '취소'}
+                                </span>
+                              )}
+
+                              {/* 경과 시간 */}
+                              {isActive && elapsedMins >= 1 && (
+                                <span
+                                  className={`font-extrabold ${
+                                    cardScale === 'compact'
+                                      ? 'text-[10px]'
+                                      : 'text-xs'
+                                  } ${
+                                    isPending
+                                      ? 'text-[#D97706]'
+                                      : isReadyGreen
+                                        ? 'text-[#00A859]'
+                                        : 'text-[#8B95A1]'
+                                  }`}
+                                >
+                                  {elapsedMins}분
+                                </span>
+                              )}
                             </div>
 
-                            {/* 주문자 이름 + 전체 휴대폰 번호 */}
+                            {/* 주문자 이름 + 휴대폰 번호 */}
                             <h3
-                              className={`font-black text-[#191F28] ${
+                              className={`truncate font-black text-[#191F28] ${
                                 cardScale === 'compact'
-                                  ? 'mt-1.5 text-sm'
+                                  ? 'mt-1 text-sm'
                                   : cardScale === 'large'
-                                    ? 'mt-2.5 text-2xl'
-                                    : 'mt-2 text-lg'
+                                    ? 'mt-3 text-2xl sm:text-3xl'
+                                    : 'mt-2 text-lg sm:text-xl'
                               }`}
                             >
                               {order.customer_name}
                             </h3>
-                            <div className="mt-0.5 flex items-center gap-2">
-                              <span
-                                className={`font-mono font-bold text-[#4E5968] ${
-                                  cardScale === 'compact'
-                                    ? 'text-xs'
-                                    : cardScale === 'large'
-                                      ? 'text-base'
-                                      : 'text-sm'
-                                }`}
-                              >
-                                {order.phone}
-                              </span>
-                            </div>
+                            {cardScale !== 'compact' &&
+                              order.phone &&
+                              order.phone !== '010-0000-0000' && (
+                                <div className="mt-0.5 flex items-center gap-2">
+                                  <span
+                                    className={`font-mono font-bold text-[#6B7684] ${
+                                      cardScale === 'large'
+                                        ? 'text-lg'
+                                        : 'text-xs sm:text-sm'
+                                    }`}
+                                  >
+                                    {order.phone}
+                                  </span>
+                                </div>
+                              )}
                           </div>
 
-                          <div className="text-right">
+                          <div className="shrink-0 text-right">
+                            {/* 결제수단 배지 */}
                             <span
-                              className={`inline-block rounded-lg font-extrabold ${
+                              className={`inline-block rounded-lg bg-[#F2F4F6] font-black text-[#4E5968] ${
                                 cardScale === 'compact'
-                                  ? 'px-2 py-0.5 text-[10px]'
+                                  ? 'px-1.5 py-0.5 text-[10px]'
                                   : cardScale === 'large'
-                                    ? 'px-3 py-1 text-sm'
-                                    : 'px-2.5 py-1 text-xs'
-                              } ${
-                                order.payment_method === 'transfer'
-                                  ? 'bg-[#E8F3FF] text-[#3182F6]'
-                                  : 'bg-[#E8FAF0] text-[#00A859]'
+                                    ? 'px-3.5 py-1.5 text-base rounded-xl'
+                                    : 'px-2.5 py-0.5 text-xs rounded-xl'
                               }`}
                             >
                               {order.payment_method === 'transfer'
-                                ? '계좌이체'
-                                : '현금결제'}
+                                ? '계좌'
+                                : order.payment_method === 'coupon'
+                                  ? '쿠폰'
+                                  : '현금'}
                             </span>
                             <p
                               className={`font-black text-[#191F28] ${
                                 cardScale === 'compact'
-                                  ? 'mt-1 text-base'
+                                  ? 'mt-0.5 text-sm'
                                   : cardScale === 'large'
-                                    ? 'mt-2 text-2xl'
-                                    : 'mt-1.5 text-xl'
+                                    ? 'mt-2 text-2xl sm:text-3xl'
+                                    : 'mt-1 text-lg sm:text-xl'
                               }`}
                             >
                               {formatCurrency(order.total_amount)}
@@ -1306,218 +1686,91 @@ export default function CounterPosPage() {
                           </div>
                         </div>
 
-                        {/* 제조할 메뉴 및 수량 */}
+                        {/* 제조할 메뉴 및 수량 (개별 음료 체크 제거 -> 어디를 눌러도 주문 블록 선택) */}
                         <div
                           className={
-                            cardScale === 'compact'
-                              ? 'my-2 space-y-1'
-                              : cardScale === 'large'
-                                ? 'my-4 space-y-2.5'
-                                : 'my-3.5 space-y-2'
+                            cardScale === 'compact' ? 'mt-2' : 'mt-3'
                           }
                         >
-                          <div className="flex items-center justify-between text-xs font-bold text-[#8B95A1]">
-                            <span>주문 메뉴</span>
-                            <span>총 {totalCups}잔/개</span>
-                          </div>
                           <ul
                             className={
                               cardScale === 'compact'
                                 ? 'space-y-1'
-                                : cardScale === 'large'
-                                  ? 'space-y-2'
-                                  : 'space-y-1.5'
+                                : 'space-y-1.5'
                             }
                           >
-                            {order.items.map((item) => (
-                              <li
-                                key={item.id}
-                                className={`flex items-center justify-between rounded-2xl bg-[#F2F4F6]/80 ${
-                                  cardScale === 'compact'
-                                    ? 'px-2.5 py-1.5'
-                                    : cardScale === 'large'
-                                      ? 'px-4 py-3.5'
-                                      : 'px-3.5 py-2.5'
-                                }`}
-                              >
-                                <div className="flex items-center gap-2">
-                                  {item.temp_option !== 'NONE' && (
-                                    <span
-                                      className={`inline-flex items-center gap-0.5 rounded-lg font-black ${
-                                        cardScale === 'compact'
-                                          ? 'px-1.5 py-0.5 text-[10px]'
-                                          : cardScale === 'large'
-                                            ? 'px-2.5 py-1 text-sm'
-                                            : 'px-2 py-0.5 text-xs'
-                                      } ${
-                                        item.temp_option === 'HOT'
-                                          ? 'bg-[#FFEEEE] text-[#F04452]'
-                                          : 'bg-[#E8F3FF] text-[#3182F6]'
-                                      }`}
-                                    >
-                                      {item.temp_option}
-                                    </span>
-                                  )}
-                                  <span
-                                    className={`font-extrabold text-[#191F28] ${
-                                      cardScale === 'compact'
-                                        ? 'text-xs'
-                                        : cardScale === 'large'
-                                          ? 'text-xl'
-                                          : 'text-base'
-                                    }`}
-                                  >
-                                    {item.menu_name}
-                                  </span>
-                                </div>
-                                <span
-                                  className={`rounded-xl bg-white font-black text-[#191F28] shadow-2xs ${
+                            {order.items.map((item) => {
+                              const isItemHighlighted =
+                                highlightedMenuKey ===
+                                `${item.temp_option}|${item.menu_name}`;
+                              return (
+                                <li
+                                  key={item.id}
+                                  className={`flex items-center justify-between border transition ${
                                     cardScale === 'compact'
-                                      ? 'px-2 py-0.5 text-xs'
+                                      ? 'rounded-xl px-2 py-1'
                                       : cardScale === 'large'
-                                        ? 'px-3.5 py-1.5 text-xl'
-                                        : 'px-2.5 py-1 text-base'
+                                        ? 'rounded-2xl px-4 py-3.5'
+                                        : 'rounded-2xl px-3 py-2'
+                                  } ${
+                                    isReadyGreen
+                                      ? 'border-[#A7F3D0] bg-white/80'
+                                      : isItemHighlighted
+                                        ? 'border-[#3182F6] bg-[#E8F3FF]/60'
+                                        : 'border-[#E5E8EB]/80 bg-[#F9FAFB]'
                                   }`}
                                 >
-                                  {item.quantity}개
-                                </span>
-                              </li>
-                            ))}
+                                  <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+                                    {item.temp_option !== 'NONE' && (
+                                      <span
+                                        className={`inline-flex shrink-0 items-center font-black ${
+                                          cardScale === 'compact'
+                                            ? 'rounded-md px-1.5 py-0.2 text-[10px]'
+                                            : cardScale === 'large'
+                                              ? 'rounded-xl px-3 py-1.5 text-base'
+                                              : 'rounded-lg px-2 py-0.5 text-xs'
+                                        } ${
+                                          item.temp_option === 'HOT'
+                                            ? 'bg-[#F2F4F6] text-[#4E5968]'
+                                            : 'bg-[#E8F3FF] text-[#3182F6]'
+                                        }`}
+                                      >
+                                        {item.temp_option}
+                                      </span>
+                                    )}
+                                    <span
+                                      className={`truncate font-black text-[#191F28] ${
+                                        cardScale === 'compact'
+                                          ? 'text-xs sm:text-sm'
+                                          : cardScale === 'large'
+                                            ? 'text-xl sm:text-2xl'
+                                            : 'text-base sm:text-lg'
+                                      }`}
+                                    >
+                                      {item.menu_name}
+                                    </span>
+                                  </div>
+                                  <span
+                                    className={`ml-1 shrink-0 font-black ${
+                                      isReadyGreen
+                                        ? 'bg-[#D1F5E1] text-[#00A859]'
+                                        : 'bg-[#E8F3FF] text-[#3182F6]'
+                                    } ${
+                                      cardScale === 'compact'
+                                        ? 'rounded-lg px-2 py-0.5 text-xs'
+                                        : cardScale === 'large'
+                                          ? 'rounded-xl px-4 py-1.5 text-2xl'
+                                          : 'rounded-xl px-2.5 py-1 text-base sm:text-lg'
+                                    }`}
+                                  >
+                                    {item.quantity}
+                                  </span>
+                                </li>
+                              );
+                            })}
                           </ul>
                         </div>
                       </div>
-
-                      {/* 카드 하단 액션 버튼 영역 */}
-                      {isActive ? (
-                        <div
-                          className={`border-t border-[#F2F4F6] ${
-                            cardScale === 'compact'
-                              ? 'mt-1.5 space-y-1.5 pt-2'
-                              : cardScale === 'large'
-                                ? 'mt-3 space-y-2.5 pt-4'
-                                : 'mt-2 space-y-2 pt-3'
-                          }`}
-                        >
-                          {/* 손님 스마트폰 실시간 상태 신호 발송 버튼 (수신확인/제조중 & 제조완료/픽업호출) */}
-                          <div className="grid grid-cols-2 gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                updateOrderStatus(order.id, 'preparing')
-                              }
-                              className={`flex items-center justify-center gap-1 rounded-xl font-extrabold transition ${
-                                cardScale === 'compact'
-                                  ? 'py-1.5 text-[11px]'
-                                  : cardScale === 'large'
-                                    ? 'py-3.5 text-sm'
-                                    : 'py-2.5 text-xs'
-                              } ${
-                                order.status === 'preparing'
-                                  ? 'bg-[#F59E0B] text-white shadow-2xs'
-                                  : 'bg-[#FFF8E6] text-[#D97706] hover:bg-[#FEF0C7]'
-                              }`}
-                            >
-                              <Play className="h-3.5 w-3.5 shrink-0" />
-                              {order.status === 'preparing'
-                                ? '제조중(발송됨)'
-                                : '1. 수신·제조중'}
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() => updateOrderStatus(order.id, 'ready')}
-                              className={`flex items-center justify-center gap-1 rounded-xl font-extrabold transition ${
-                                cardScale === 'compact'
-                                  ? 'py-1.5 text-[11px]'
-                                  : cardScale === 'large'
-                                    ? 'py-3.5 text-sm'
-                                    : 'py-2.5 text-xs'
-                              } ${
-                                order.status === 'ready'
-                                  ? 'bg-[#00C471] text-white shadow-2xs'
-                                  : 'bg-[#E8FAF0] text-[#00A859] hover:bg-[#D1F5E1]'
-                              }`}
-                            >
-                              <BellRing className="h-3.5 w-3.5 shrink-0" />
-                              {order.status === 'ready'
-                                ? '호출됨(재호출)'
-                                : '2. 완료·호출'}
-                            </button>
-                          </div>
-
-                          {/* 최종 전달 및 결제 완료 버튼 (Toss Primary Blue) */}
-                          <button
-                            type="button"
-                            onClick={() =>
-                              updateOrderStatus(order.id, 'completed')
-                            }
-                            className={`flex w-full items-center justify-center gap-1.5 rounded-2xl bg-[#3182F6] font-extrabold text-white shadow-sm transition hover:bg-[#1B64DA] active:scale-[0.99] ${
-                              cardScale === 'compact'
-                                ? 'py-2 text-xs'
-                                : cardScale === 'large'
-                                  ? 'py-4 text-lg'
-                                  : 'py-3.5 text-base'
-                            }`}
-                          >
-                            <CheckCircle2 className="h-4 w-4" />
-                            전달 및 결제완료
-                          </button>
-
-                          {/* 예외 처리: [수정] / [취소] 버튼 */}
-                          <div className="grid grid-cols-2 gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => setEditingOrder(order)}
-                              className={`flex items-center justify-center gap-1 rounded-xl bg-[#F2F4F6] font-extrabold text-[#4E5968] hover:bg-[#E5E8EB] ${
-                                cardScale === 'compact'
-                                  ? 'py-1.5 text-[11px]'
-                                  : cardScale === 'large'
-                                    ? 'py-2.5 text-sm'
-                                    : 'py-2 text-xs'
-                              }`}
-                            >
-                              <Edit3 className="h-3 w-3 text-[#3182F6]" />
-                              주문 수정
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setCancellingOrder(order)}
-                              className={`flex items-center justify-center gap-1 rounded-xl bg-[#FFEEEE] font-extrabold text-[#F04452] hover:bg-[#FFD6D6] ${
-                                cardScale === 'compact'
-                                  ? 'py-1.5 text-[11px]'
-                                  : cardScale === 'large'
-                                    ? 'py-2.5 text-sm'
-                                    : 'py-2 text-xs'
-                              }`}
-                            >
-                              <XCircle className="h-3 w-3" />
-                              주문 취소
-                            </button>
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="mt-2 flex items-center justify-between border-t border-[#F2F4F6] pt-3">
-                          <span
-                            className={`text-xs font-extrabold ${
-                              order.status === 'completed'
-                                ? 'text-[#00A859]'
-                                : 'text-[#F04452]'
-                            }`}
-                          >
-                            {order.status === 'completed'
-                              ? '전달 및 결제 완료됨'
-                              : '취소 처리됨 (매출 제외)'}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => updateOrderStatus(order.id, 'pending')}
-                            className="inline-flex items-center gap-1 rounded-xl bg-[#F2F4F6] px-3 py-1.5 text-xs font-extrabold text-[#4E5968] hover:bg-[#E5E8EB]"
-                          >
-                            <RotateCcw className="h-3.5 w-3.5" />
-                            대기열로 복구
-                          </button>
-                        </div>
-                      )}
                     </div>
                   );
                 })}
@@ -1545,7 +1798,9 @@ export default function CounterPosPage() {
           order={cancellingOrder}
           onClose={() => setCancellingOrder(null)}
           onConfirmCancel={async (orderId) => {
+            stopPosIncomingOrderAlert();
             await updateOrderStatus(orderId, 'cancelled');
+            setSelectedOrderIds((prev) => prev.filter((id) => id !== orderId));
             await loadAllData();
           }}
         />

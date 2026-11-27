@@ -105,7 +105,7 @@ function getTodaySampleOrders(): Order[] {
       customer_name: '이정숙 권사',
       phone: '010-1904-8821',
       payment_method: 'cash',
-      status: 'pending',
+      status: 'preparing',
       order_source: 'pos',
       total_amount: 5000,
       created_at: twoMinsAgo,
@@ -291,6 +291,8 @@ export async function fetchCafeSettings(): Promise<CafeSettings> {
       allow_transfer:
         typeof data.allow_transfer === 'boolean' ? data.allow_transfer : true,
       allow_cash: typeof data.allow_cash === 'boolean' ? data.allow_cash : true,
+      allow_coupon:
+        typeof data.allow_coupon === 'boolean' ? data.allow_coupon : true,
     };
   }
   return getLocalSettings();
@@ -321,6 +323,7 @@ export async function updateCafeSettings(
       DEFAULT_CAFE_SETTINGS.qr_pause_message,
     allow_transfer: settings.allow_transfer ?? true,
     allow_cash: settings.allow_cash ?? true,
+    allow_coupon: settings.allow_coupon ?? true,
   };
 
   if (isSupabaseConfigured && supabase) {
@@ -329,7 +332,18 @@ export async function updateCafeSettings(
       ...sanitized,
       updated_at: new Date().toISOString(),
     });
-    if (error) throw error;
+    if (error) {
+      // 기존 Supabase 테이블에 allow_coupon 컬럼이 아직 없는 경우 제외하고 재시도
+      const { allow_coupon: _omitted, ...legacyPayload } = sanitized;
+      void _omitted;
+      const { error: retryError } = await supabase.from('cafe_settings').upsert({
+        id: 'default',
+        ...legacyPayload,
+        updated_at: new Date().toISOString(),
+      });
+      if (retryError) throw retryError;
+    }
+    saveLocalSettings(sanitized);
     return sanitized;
   }
 
@@ -443,13 +457,24 @@ export async function deleteMenu(menuId: string): Promise<void> {
   saveLocalMenus(menus);
 }
 
+const COUPON_PHONE_SUFFIX = '|coupon';
+
 function mapRowToOrder(row: Record<string, unknown>): Order {
+  const rawPhone = (row.phone as string) || (row.phone_last4 as string) || '';
+  const hasCouponTag = rawPhone.endsWith(COUPON_PHONE_SUFFIX);
+  const cleanPhone = hasCouponTag
+    ? rawPhone.slice(0, -COUPON_PHONE_SUFFIX.length)
+    : rawPhone;
+  const resolvedPaymentMethod: Order['payment_method'] = hasCouponTag
+    ? 'coupon'
+    : (row.payment_method as Order['payment_method']);
+
   return {
     id: row.id as string,
     order_number: row.order_number as number,
     customer_name: row.customer_name as string,
-    phone: (row.phone as string) || (row.phone_last4 as string) || '',
-    payment_method: row.payment_method as Order['payment_method'],
+    phone: cleanPhone,
+    payment_method: resolvedPaymentMethod,
     status: row.status as Order['status'],
     order_source: row.order_source as Order['order_source'],
     total_amount: row.total_amount as number,
@@ -505,22 +530,47 @@ export async function createOrder(input: CreateOrderInput): Promise<Order> {
     (sum, item) => sum + item.unit_price * item.quantity,
     0
   );
+  // 카운터 직접 접수(pos)는 즉시 제조 중(preparing)으로, 모바일 QR 주문(qr)은 신규 접수(pending)로 시작
+  const initialStatus: OrderStatus =
+    input.order_source === 'pos' ? 'preparing' : 'pending';
 
   if (isSupabaseConfigured && supabase) {
-    const { data: orderData, error: orderError } = await supabase
+    const cleanPhone = input.phone
+      .trim()
+      .replace(new RegExp(`\\${COUPON_PHONE_SUFFIX}$`), '');
+
+    let { data: orderData, error: orderError } = await supabase
       .from('orders')
       .insert({
         customer_name: input.customer_name.trim(),
-        phone: input.phone.trim(),
+        phone: cleanPhone,
         payment_method: input.payment_method,
-        status: 'pending',
+        status: initialStatus,
         order_source: input.order_source,
         total_amount: totalAmount,
       })
       .select('*')
       .single();
 
-    if (orderError) throw orderError;
+    // 기존 Supabase DB에 orders_payment_method_check ('transfer','cash') 제약이 남아있는 경우 자동 호환 처리
+    if (orderError && input.payment_method === 'coupon') {
+      const retryRes = await supabase
+        .from('orders')
+        .insert({
+          customer_name: input.customer_name.trim(),
+          phone: `${cleanPhone}${COUPON_PHONE_SUFFIX}`,
+          payment_method: 'cash',
+          status: initialStatus,
+          order_source: input.order_source,
+          total_amount: totalAmount,
+        })
+        .select('*')
+        .single();
+      orderData = retryRes.data;
+      orderError = retryRes.error;
+    }
+
+    if (orderError || !orderData) throw orderError;
 
     const itemsPayload = input.items.map((item) => ({
       order_id: orderData.id,
@@ -539,10 +589,10 @@ export async function createOrder(input: CreateOrderInput): Promise<Order> {
 
     if (itemsError) throw itemsError;
 
-    return {
-      ...(orderData as Omit<Order, 'items'>),
-      items: (insertedItems || []) as OrderItem[],
-    };
+    return mapRowToOrder({
+      ...(orderData as Record<string, unknown>),
+      order_items: insertedItems || [],
+    });
   }
 
   const orderId = `order-${Date.now()}`;
@@ -564,7 +614,7 @@ export async function createOrder(input: CreateOrderInput): Promise<Order> {
     customer_name: input.customer_name.trim(),
     phone: input.phone.trim(),
     payment_method: input.payment_method,
-    status: 'pending',
+    status: initialStatus,
     order_source: input.order_source,
     total_amount: totalAmount,
     created_at: new Date().toISOString(),
@@ -647,17 +697,39 @@ export async function updateOrderDetails(
     const { error: insError } = await supabase.from('order_items').insert(newItemsPayload);
     if (insError) throw insError;
 
+    const cleanPhone = (updates.phone || '')
+      .trim()
+      .replace(new RegExp(`\\${COUPON_PHONE_SUFFIX}$`), '');
+
     const orderPatch: Record<string, unknown> = {
       payment_method: updates.payment_method,
       total_amount: newTotalAmount,
     };
     if (updates.customer_name) orderPatch.customer_name = updates.customer_name;
-    if (updates.phone) orderPatch.phone = updates.phone;
+    if (cleanPhone) orderPatch.phone = cleanPhone;
 
     const { error: updError } = await supabase
       .from('orders')
       .update(orderPatch)
       .eq('id', orderId);
+
+    if (updError && updates.payment_method === 'coupon') {
+      const fallbackPatch: Record<string, unknown> = {
+        payment_method: 'cash',
+        total_amount: newTotalAmount,
+        phone: `${cleanPhone || '010-0000-0000'}${COUPON_PHONE_SUFFIX}`,
+      };
+      if (updates.customer_name) {
+        fallbackPatch.customer_name = updates.customer_name;
+      }
+      const { error: retryUpdError } = await supabase
+        .from('orders')
+        .update(fallbackPatch)
+        .eq('id', orderId);
+      if (retryUpdError) throw retryUpdError;
+      return;
+    }
+
     if (updError) throw updError;
     return;
   }

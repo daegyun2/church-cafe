@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS public.cafe_settings (
   qr_pause_message TEXT NOT NULL DEFAULT '현재 예배 시간(또는 재료 준비 중)으로 모바일 QR 주문을 잠시 멈추었습니다. 잠시 후 다시 이용해 주세요!',
   allow_transfer BOOLEAN NOT NULL DEFAULT true,
   allow_cash BOOLEAN NOT NULL DEFAULT true,
+  allow_coupon BOOLEAN NOT NULL DEFAULT true,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -51,6 +52,13 @@ BEGIN
     ALTER TABLE public.cafe_settings ADD COLUMN qr_pause_message TEXT NOT NULL DEFAULT '현재 예배 시간(또는 재료 준비 중)으로 모바일 QR 주문을 잠시 멈추었습니다. 잠시 후 다시 이용해 주세요!';
     ALTER TABLE public.cafe_settings ADD COLUMN allow_transfer BOOLEAN NOT NULL DEFAULT true;
     ALTER TABLE public.cafe_settings ADD COLUMN allow_cash BOOLEAN NOT NULL DEFAULT true;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'cafe_settings' AND column_name = 'allow_coupon'
+  ) THEN
+    ALTER TABLE public.cafe_settings ADD COLUMN allow_coupon BOOLEAN NOT NULL DEFAULT true;
   END IF;
 END $$;
 
@@ -84,7 +92,7 @@ CREATE TABLE IF NOT EXISTS public.orders (
   order_number SERIAL,
   customer_name TEXT NOT NULL,
   phone TEXT NOT NULL,
-  payment_method TEXT NOT NULL CHECK (payment_method IN ('transfer', 'cash')),
+  payment_method TEXT NOT NULL CHECK (payment_method IN ('transfer', 'cash', 'coupon')),
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'preparing', 'ready', 'completed', 'cancelled')),
   order_source TEXT NOT NULL DEFAULT 'qr' CHECK (order_source IN ('qr', 'pos')),
   total_amount INTEGER NOT NULL DEFAULT 0 CHECK (total_amount >= 0),
@@ -103,6 +111,9 @@ BEGIN
   END IF;
 
   ALTER TABLE public.orders DROP CONSTRAINT IF EXISTS orders_phone_last4_check;
+  ALTER TABLE public.orders DROP CONSTRAINT IF EXISTS orders_payment_method_check;
+  ALTER TABLE public.orders ADD CONSTRAINT orders_payment_method_check
+    CHECK (payment_method IN ('transfer', 'cash', 'coupon'));
   ALTER TABLE public.orders DROP CONSTRAINT IF EXISTS orders_status_check;
   ALTER TABLE public.orders ADD CONSTRAINT orders_status_check
     CHECK (status IN ('pending', 'preparing', 'ready', 'completed', 'cancelled'));

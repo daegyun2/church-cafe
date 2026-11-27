@@ -13,6 +13,7 @@ import {
   MonitorSmartphone,
   QrCode,
   Sparkles,
+  Tv,
   Wifi,
 } from 'lucide-react';
 
@@ -63,8 +64,8 @@ export default function HomePage() {
           </div>
         </div>
 
-        {/* 3개 핵심 화면 진입 카드 */}
-        <div className="grid grid-cols-1 gap-5 md:grid-cols-3">
+        {/* 4개 핵심 화면 진입 카드 */}
+        <div className="grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-4">
           {/* 1. 손님 QR 주문 */}
           <Link
             href="/order"
@@ -136,6 +137,31 @@ export default function HomePage() {
             </div>
             <div className="mt-6 flex items-center justify-between border-t border-[#F2F4F6] pt-4 text-sm font-bold text-[#191F28]">
               <span>/admin 정산 보기</span>
+              <span className="transition group-hover:translate-x-1">→</span>
+            </div>
+          </Link>
+
+          {/* 4. 2층 청년부실 대형 TV 실시간 전광판 */}
+          <Link
+            href="/board"
+            className="group flex flex-col justify-between rounded-[28px] bg-[#E13F4A] p-7 text-white shadow-[0_8px_24px_rgba(225,63,74,0.28)] transition hover:-translate-y-1 hover:bg-[#C82E39]"
+          >
+            <div>
+              <div className="mb-5 inline-flex h-14 w-14 items-center justify-center rounded-2xl bg-white/20 text-white">
+                <Tv className="h-7 w-7" />
+              </div>
+              <span className="rounded-full bg-[#165B33] px-3 py-1 text-xs font-bold text-white">
+                2층 청년부실 TV 모니터용
+              </span>
+              <h2 className="mt-3 text-2xl font-extrabold tracking-tight text-white">
+                실시간 주문 현황판
+              </h2>
+              <p className="mt-2 text-sm leading-relaxed text-white/90">
+                제조 중 주문과 픽업 대기 주문을 대형 화면으로 보여주며, 완료 시 크리스마스 오르골/핸드벨 알림음과 산타 치이카와 리액션이 표시됩니다.
+              </p>
+            </div>
+            <div className="mt-6 flex items-center justify-between border-t border-white/20 pt-4 text-sm font-bold text-white">
+              <span>/board 전광판 열기</span>
               <span className="transition group-hover:translate-x-1">→</span>
             </div>
           </Link>

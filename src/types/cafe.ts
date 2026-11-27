@@ -2,7 +2,7 @@ export type MenuCategory = string;
 
 export type TempOption = 'HOT' | 'ICE' | 'NONE';
 
-export type PaymentMethod = 'transfer' | 'cash';
+export type PaymentMethod = 'transfer' | 'cash' | 'coupon';
 
 /**
  * pending: 주문 접수됨 (확인 대기)
@@ -37,6 +37,7 @@ export interface CafeSettings {
   qr_pause_message?: string; // 일시 중지 시 손님 화면에 보여줄 안내 문구
   allow_transfer?: boolean; // 계좌이체 결제수단 노출 여부
   allow_cash?: boolean; // 현금결제 결제수단 노출 여부
+  allow_coupon?: boolean; // 선교카페 쿠폰사용 결제수단 노출 여부
 }
 
 export interface MenuItem {

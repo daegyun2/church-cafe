@@ -29,6 +29,7 @@ import {
   QrCode,
   RefreshCw,
   Smartphone,
+  Ticket,
   Trash2,
   X,
   XCircle,
@@ -147,12 +148,19 @@ export default function AdminSettlementPage() {
     (o) => o.payment_method === 'transfer'
   );
   const cashOrders = completedOrders.filter((o) => o.payment_method === 'cash');
+  const couponOrders = completedOrders.filter(
+    (o) => o.payment_method === 'coupon'
+  );
 
   const transferSalesAmount = transferOrders.reduce(
     (sum, o) => sum + o.total_amount,
     0
   );
   const cashSalesAmount = cashOrders.reduce(
+    (sum, o) => sum + o.total_amount,
+    0
+  );
+  const couponSalesAmount = couponOrders.reduce(
     (sum, o) => sum + o.total_amount,
     0
   );
@@ -164,6 +172,10 @@ export default function AdminSettlementPage() {
   const cashRatio =
     totalSalesAmount > 0
       ? Math.round((cashSalesAmount / totalSalesAmount) * 100)
+      : 0;
+  const couponRatio =
+    totalSalesAmount > 0
+      ? Math.round((couponSalesAmount / totalSalesAmount) * 100)
       : 0;
 
   const menuSalesList = useMemo(() => {
@@ -215,6 +227,7 @@ export default function AdminSettlementPage() {
       `   (완료 ${completedOrders.length}건 / 총 ${totalSoldCups}잔·개)`,
       `• 계좌이체: ${formatCurrency(transferSalesAmount)} (${transferOrders.length}건 / ${transferRatio}%)`,
       `• 현금결제: ${formatCurrency(cashSalesAmount)} (${cashOrders.length}건 / ${cashRatio}%)`,
+      `• 쿠폰사용: ${formatCurrency(couponSalesAmount)} (${couponOrders.length}건 / ${couponRatio}%)`,
       `• 주문취소: ${cancelledOrders.length}건`,
       `────────────────`,
       `☕ [메뉴별 판매 수량]`,
@@ -248,6 +261,9 @@ export default function AdminSettlementPage() {
     cashSalesAmount,
     cashOrders.length,
     cashRatio,
+    couponSalesAmount,
+    couponOrders.length,
+    couponRatio,
     cancelledOrders.length,
     menuSalesList,
   ]);
@@ -297,6 +313,11 @@ export default function AdminSettlementPage() {
         cashSalesAmount,
         `(${cashOrders.length}건 / ${cashRatio}%)`,
       ],
+      [
+        '쿠폰사용 금액',
+        couponSalesAmount,
+        `(${couponOrders.length}건 / ${couponRatio}%)`,
+      ],
       ['주문 취소 건수', cancelledOrders.length],
       [],
       ['[메뉴별 판매 수량 집계]'],
@@ -342,7 +363,12 @@ export default function AdminSettlementPage() {
         hour: '2-digit',
         minute: '2-digit',
       });
-      const payLabel = o.payment_method === 'transfer' ? '계좌이체' : '현금결제';
+      const payLabel =
+        o.payment_method === 'transfer'
+          ? '계좌이체'
+          : o.payment_method === 'coupon'
+            ? '쿠폰사용'
+            : '현금결제';
       const statusLabel =
         o.status === 'completed'
           ? '완료'
@@ -388,6 +414,9 @@ export default function AdminSettlementPage() {
     cashSalesAmount,
     cashOrders.length,
     cashRatio,
+    couponSalesAmount,
+    couponOrders.length,
+    couponRatio,
     cancelledOrders.length,
     menuSalesList,
     orders,
@@ -630,8 +659,8 @@ export default function AdminSettlementPage() {
           </button>
         </div>
 
-        {/* 핵심 KPI 카드 4개 (Toss 스타일 부드러운 카드 톤) */}
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        {/* 핵심 KPI 카드 5개 (Toss 스타일 부드러운 카드 톤) */}
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
           <div className="rounded-[26px] bg-[#3182F6] p-6 text-white shadow-[0_8px_24px_rgba(49,130,246,0.25)]">
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold text-white/80">
@@ -675,6 +704,21 @@ export default function AdminSettlementPage() {
             </p>
             <p className="mt-2 text-xs font-semibold text-[#8B95A1]">
               완료 {cashOrders.length}건 ({cashRatio}%)
+            </p>
+          </div>
+
+          <div className="rounded-[26px] bg-white p-6 shadow-[0_2px_16px_rgba(0,0,0,0.04)]">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-extrabold text-[#7E22CE]">
+                쿠폰 사용 합계
+              </span>
+              <Ticket className="h-5 w-5 text-[#7E22CE]" />
+            </div>
+            <p className="mt-3 text-2xl font-black text-[#191F28]">
+              {formatCurrency(couponSalesAmount)}
+            </p>
+            <p className="mt-2 text-xs font-semibold text-[#8B95A1]">
+              완료 {couponOrders.length}건 ({couponRatio}%)
             </p>
           </div>
 
@@ -807,12 +851,16 @@ export default function AdminSettlementPage() {
                             className={`rounded-lg px-2 py-0.5 text-[10px] font-extrabold ${
                               order.payment_method === 'transfer'
                                 ? 'bg-[#E8F3FF] text-[#3182F6]'
-                                : 'bg-[#E8FAF0] text-[#00A859]'
+                                : order.payment_method === 'coupon'
+                                  ? 'bg-[#F3E8FF] text-[#7E22CE]'
+                                  : 'bg-[#E8FAF0] text-[#00A859]'
                             }`}
                           >
                             {order.payment_method === 'transfer'
                               ? '계좌'
-                              : '현금'}
+                              : order.payment_method === 'coupon'
+                                ? '쿠폰'
+                                : '현금'}
                           </span>
                         </div>
 

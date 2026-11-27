@@ -92,7 +92,8 @@ export default function GuestOrderPage() {
   const [selectedCategory, setSelectedCategory] = useState<MenuCategory | 'all'>('all');
   const [cart, setCart] = useState<CartItem[]>([]);
   const [optionModalMenu, setOptionModalMenu] = useState<MenuItem | null>(null);
-  const [selectedTemp, setSelectedTemp] = useState<TempOption>('ICE');
+  const [iceQty, setIceQty] = useState<number>(0);
+  const [hotQty, setHotQty] = useState<number>(0);
   const [selectedQty, setSelectedQty] = useState<number>(1);
 
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
@@ -167,10 +168,12 @@ export default function GuestOrderPage() {
       fetchTodayOrders(),
     ]);
     setCafeSettings(settingsData);
-    if (settingsData.allow_transfer === false && settingsData.allow_cash !== false) {
-      setPaymentMethod('cash');
-    } else if (settingsData.allow_cash === false && settingsData.allow_transfer !== false) {
+    if (settingsData.allow_transfer !== false) {
       setPaymentMethod('transfer');
+    } else if (settingsData.allow_cash !== false) {
+      setPaymentMethod('cash');
+    } else if (settingsData.allow_coupon !== false) {
+      setPaymentMethod('coupon');
     }
     setMenus(data.filter((m) => m.is_visible));
     const waitingList = todayOrders
@@ -367,15 +370,47 @@ export default function GuestOrderPage() {
       return;
     }
     setOptionModalMenu(menu);
-    setSelectedTemp(menu.default_temp);
+    setIceQty(0);
+    setHotQty(0);
     setSelectedQty(1);
   };
 
   const handleAddToCart = () => {
     if (!optionModalMenu) return;
-    const temp: TempOption = optionModalMenu.has_temp_option
-      ? selectedTemp
-      : optionModalMenu.default_temp;
+
+    if (optionModalMenu.has_temp_option) {
+      if (iceQty === 0 && hotQty === 0) return;
+
+      setCart((prev) => {
+        const updated = [...prev];
+        const addOrMerge = (temp: TempOption, qty: number) => {
+          if (qty <= 0) return;
+          const cartKey = `${optionModalMenu.id}-${temp}`;
+          const idx = updated.findIndex((i) => i.cartKey === cartKey);
+          if (idx > -1) {
+            updated[idx] = {
+              ...updated[idx],
+              quantity: updated[idx].quantity + qty,
+            };
+          } else {
+            updated.push({
+              cartKey,
+              menu: optionModalMenu,
+              temp_option: temp,
+              quantity: qty,
+            });
+          }
+        };
+
+        addOrMerge('ICE', iceQty);
+        addOrMerge('HOT', hotQty);
+        return updated;
+      });
+      setOptionModalMenu(null);
+      return;
+    }
+
+    const temp: TempOption = optionModalMenu.default_temp;
     const cartKey = `${optionModalMenu.id}-${temp}`;
 
     setCart((prev) => {
@@ -960,52 +995,67 @@ export default function GuestOrderPage() {
                 className={`rounded-xl px-3 py-1.5 text-xs font-extrabold ${
                   completedOrder.payment_method === 'transfer'
                     ? 'bg-[#E8F3FF] text-[#3182F6]'
-                    : 'bg-[#E8FAF0] text-[#00A859]'
+                    : completedOrder.payment_method === 'coupon'
+                      ? 'bg-[#F3E8FF] text-[#7E22CE]'
+                      : 'bg-[#E8FAF0] text-[#00A859]'
                 }`}
               >
                 {completedOrder.payment_method === 'transfer'
                   ? '계좌이체'
-                  : '현금결제'}
+                  : completedOrder.payment_method === 'coupon'
+                    ? '쿠폰사용'
+                    : '현금결제'}
               </span>
             </div>
 
-            {/* 하단: 입금 계좌 안내 및 원클릭 복사 (동일 블록 내부에 통합) */}
-            <div className="mt-4 rounded-2xl bg-[#F2F4F6] p-4">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-extrabold text-[#3182F6]">
-                  입금 계좌 · {cafeSettings.bank_name}
-                </span>
-                <span className="font-semibold text-[#4E5968]">
-                  예금주: {cafeSettings.account_holder}
-                </span>
+            {/* 하단: 쿠폰사용 안내 또는 입금 계좌 안내 및 원클릭 복사 */}
+            {completedOrder.payment_method === 'coupon' ? (
+              <div className="mt-4 rounded-2xl bg-[#F3E8FF]/70 p-4 text-center">
+                <p className="text-sm font-extrabold text-[#7E22CE]">
+                  🎟️ 선교카페 쿠폰 사용 주문
+                </p>
+                <p className="mt-1 text-xs font-semibold text-[#6B21A8]">
+                  음료 픽업 시 카운터에 선교카페 쿠폰을 전달해 주세요!
+                </p>
               </div>
+            ) : (
+              <div className="mt-4 rounded-2xl bg-[#F2F4F6] p-4">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-extrabold text-[#3182F6]">
+                    입금 계좌 · {cafeSettings.bank_name}
+                  </span>
+                  <span className="font-semibold text-[#4E5968]">
+                    예금주: {cafeSettings.account_holder}
+                  </span>
+                </div>
 
-              <p className="mt-1.5 font-mono text-xl font-black tracking-wider text-[#191F28]">
-                {cafeSettings.account_number}
-              </p>
+                <p className="mt-1.5 font-mono text-xl font-black tracking-wider text-[#191F28]">
+                  {cafeSettings.account_number}
+                </p>
 
-              <button
-                type="button"
-                onClick={handleCopyAccount}
-                className={`mt-3.5 flex w-full items-center justify-center gap-2 rounded-2xl py-3.5 text-sm font-extrabold shadow-xs transition active:scale-[0.99] ${
-                  copied
-                    ? 'bg-[#00C471] text-white'
-                    : 'bg-[#3182F6] text-white hover:bg-[#1B64DA]'
-                }`}
-              >
-                {copied ? (
-                  <>
-                    <Check className="h-4 w-4" />
-                    계좌번호가 복사되었어요!
-                  </>
-                ) : (
-                  <>
-                    <Copy className="h-4 w-4" />
-                    계좌번호 복사하기
-                  </>
-                )}
-              </button>
-            </div>
+                <button
+                  type="button"
+                  onClick={handleCopyAccount}
+                  className={`mt-3.5 flex w-full items-center justify-center gap-2 rounded-2xl py-3.5 text-sm font-extrabold shadow-xs transition active:scale-[0.99] ${
+                    copied
+                      ? 'bg-[#00C471] text-white'
+                      : 'bg-[#3182F6] text-white hover:bg-[#1B64DA]'
+                  }`}
+                >
+                  {copied ? (
+                    <>
+                      <Check className="h-4 w-4" />
+                      계좌번호가 복사되었어요!
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-4 w-4" />
+                      계좌번호 복사하기
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
           </div>
 
           {/* 주문 상세 내역 요약 */}
@@ -1383,105 +1433,235 @@ export default function GuestOrderPage() {
         })}
       </main>
 
-      {/* 메뉴 옵션 선택 모달 (Hot/Ice & 수량) */}
-      {optionModalMenu && (
-        <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/50 backdrop-blur-xs sm:items-center">
-          <div className="w-full max-w-md rounded-t-[28px] bg-white p-6 shadow-2xl sm:rounded-[28px]">
-            <div className="flex items-start justify-between">
-              <div>
-                <h3 className="text-xl font-extrabold text-[#191F28]">
-                  {optionModalMenu.name}
-                </h3>
-                <p className="mt-0.5 text-sm font-extrabold text-[#3182F6]">
-                  {formatCurrency(optionModalMenu.price)}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setOptionModalMenu(null)}
-                className="rounded-full bg-[#F2F4F6] p-2 text-[#4E5968]"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
+      {/* 메뉴 옵션 선택 모달 (ICE와 HOT 수량을 한 번에 각각 올려서 동시에 담기 지원) */}
+      {optionModalMenu &&
+        (() => {
+          const modalTotalQty = optionModalMenu.has_temp_option
+            ? iceQty + hotQty
+            : selectedQty;
+          const modalTotalPrice = optionModalMenu.price * modalTotalQty;
 
-            {/* Hot / Ice 선택 */}
-            {optionModalMenu.has_temp_option ? (
-              <div className="mt-5">
-                <label className="block text-xs font-extrabold text-[#4E5968]">
-                  온도 선택
-                </label>
-                <div className="mt-2 grid grid-cols-2 gap-3">
+          return (
+            <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/50 backdrop-blur-xs sm:items-center">
+              <div className="w-full max-w-md rounded-t-[28px] bg-white p-6 shadow-2xl sm:rounded-[28px]">
+                <div className="flex items-start justify-between">
+                  <div>
+                    <h3 className="text-xl font-extrabold text-[#191F28]">
+                      {optionModalMenu.name}
+                    </h3>
+                    <p className="mt-0.5 text-sm font-extrabold text-[#3182F6]">
+                      {formatCurrency(optionModalMenu.price)}
+                    </p>
+                  </div>
                   <button
                     type="button"
-                    onClick={() => setSelectedTemp('ICE')}
-                    className={`flex items-center justify-center gap-2 rounded-2xl border-2 py-4 text-base font-extrabold transition ${
-                      selectedTemp === 'ICE'
-                        ? 'border-[#3182F6] bg-[#E8F3FF] text-[#3182F6]'
-                        : 'border-transparent bg-[#F2F4F6] text-[#8B95A1]'
-                    }`}
+                    onClick={() => setOptionModalMenu(null)}
+                    className="rounded-full bg-[#F2F4F6] p-2 text-[#4E5968]"
                   >
-                    <Snowflake className="h-5 w-5" />
-                    시원한 ICE
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedTemp('HOT')}
-                    className={`flex items-center justify-center gap-2 rounded-2xl border-2 py-4 text-base font-extrabold transition ${
-                      selectedTemp === 'HOT'
-                        ? 'border-[#F04452] bg-[#FFEEEE] text-[#F04452]'
-                        : 'border-transparent bg-[#F2F4F6] text-[#8B95A1]'
-                    }`}
-                  >
-                    <Flame className="h-5 w-5" />
-                    따뜻한 HOT
+                    <X className="h-5 w-5" />
                   </button>
                 </div>
-              </div>
-            ) : (
-              <div className="mt-4 rounded-2xl bg-[#F2F4F6] px-3.5 py-2.5 text-xs font-bold text-[#4E5968]">
-                {optionModalMenu.default_temp === 'NONE'
-                  ? '온도 옵션이 없는 메뉴입니다.'
-                  : `이 메뉴는 ${optionModalMenu.default_temp} 전용 메뉴입니다.`}
-              </div>
-            )}
 
-            {/* 수량 선택 */}
-            <div className="mt-5 flex items-center justify-between rounded-2xl bg-[#F2F4F6] p-4">
-              <span className="text-sm font-extrabold text-[#191F28]">
-                수량 선택
-              </span>
-              <div className="flex items-center gap-4">
+                {optionModalMenu.has_temp_option ? (
+                  <div className="mt-5 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-extrabold text-[#4E5968]">
+                        온도별 수량 선택 (ICE · HOT 동시 선택 가능)
+                      </label>
+                      {(iceQty > 0 || hotQty > 0) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIceQty(0);
+                            setHotQty(0);
+                          }}
+                          className="text-xs font-bold text-[#8B95A1] hover:text-[#4E5968]"
+                        >
+                          수량 초기화
+                        </button>
+                      )}
+                    </div>
+
+                    {/* 1. 시원한 ICE 수량 조절 바 (카드 전체 또는 + 버튼 터치 시 +1) */}
+                    <div
+                      onClick={() => setIceQty((q) => q + 1)}
+                      className={`cursor-pointer flex items-center justify-between rounded-2xl border-2 p-4 transition select-none ${
+                        iceQty > 0
+                          ? 'border-[#3182F6] bg-[#E8F3FF]/70'
+                          : 'border-transparent bg-[#F2F4F6] hover:bg-[#E8F3FF]/30'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <div
+                          className={`flex h-10 w-10 items-center justify-center rounded-xl ${
+                            iceQty > 0
+                              ? 'bg-[#3182F6] text-white'
+                              : 'bg-white text-[#3182F6]'
+                          }`}
+                        >
+                          <Snowflake className="h-5 w-5" />
+                        </div>
+                        <div>
+                          <span
+                            className={`text-base font-extrabold ${
+                              iceQty > 0 ? 'text-[#3182F6]' : 'text-[#191F28]'
+                            }`}
+                          >
+                            시원한 ICE
+                          </span>
+                          <p className="text-[11px] font-bold text-[#8B95A1]">
+                            {iceQty > 0
+                              ? `${formatCurrency(optionModalMenu.price * iceQty)}`
+                              : '터치하여 추가'}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div
+                        className="flex items-center gap-3"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          disabled={iceQty === 0}
+                          onClick={() => setIceQty((q) => Math.max(0, q - 1))}
+                          className="flex h-10 w-10 items-center justify-center rounded-xl bg-white text-[#191F28] shadow-2xs transition active:scale-95 disabled:opacity-35"
+                        >
+                          <Minus className="h-4 w-4" />
+                        </button>
+                        <span
+                          className={`w-7 text-center text-xl font-black ${
+                            iceQty > 0 ? 'text-[#3182F6]' : 'text-[#8B95A1]'
+                          }`}
+                        >
+                          {iceQty}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setIceQty((q) => q + 1)}
+                          className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#3182F6] text-white shadow-2xs transition active:scale-95"
+                        >
+                          <Plus className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* 2. 따뜻한 HOT 수량 조절 바 (카드 전체 또는 + 버튼 터치 시 +1) */}
+                    <div
+                      onClick={() => setHotQty((q) => q + 1)}
+                      className={`cursor-pointer flex items-center justify-between rounded-2xl border-2 p-4 transition select-none ${
+                        hotQty > 0
+                          ? 'border-[#F04452] bg-[#FFEEEE]/70'
+                          : 'border-transparent bg-[#F2F4F6] hover:bg-[#FFEEEE]/30'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <div
+                          className={`flex h-10 w-10 items-center justify-center rounded-xl ${
+                            hotQty > 0
+                              ? 'bg-[#F04452] text-white'
+                              : 'bg-white text-[#F04452]'
+                          }`}
+                        >
+                          <Flame className="h-5 w-5" />
+                        </div>
+                        <div>
+                          <span
+                            className={`text-base font-extrabold ${
+                              hotQty > 0 ? 'text-[#F04452]' : 'text-[#191F28]'
+                            }`}
+                          >
+                            따뜻한 HOT
+                          </span>
+                          <p className="text-[11px] font-bold text-[#8B95A1]">
+                            {hotQty > 0
+                              ? `${formatCurrency(optionModalMenu.price * hotQty)}`
+                              : '터치하여 추가'}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div
+                        className="flex items-center gap-3"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          disabled={hotQty === 0}
+                          onClick={() => setHotQty((q) => Math.max(0, q - 1))}
+                          className="flex h-10 w-10 items-center justify-center rounded-xl bg-white text-[#191F28] shadow-2xs transition active:scale-95 disabled:opacity-35"
+                        >
+                          <Minus className="h-4 w-4" />
+                        </button>
+                        <span
+                          className={`w-7 text-center text-xl font-black ${
+                            hotQty > 0 ? 'text-[#F04452]' : 'text-[#8B95A1]'
+                          }`}
+                        >
+                          {hotQty}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setHotQty((q) => q + 1)}
+                          className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#F04452] text-white shadow-2xs transition active:scale-95"
+                        >
+                          <Plus className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div className="mt-4 rounded-2xl bg-[#F2F4F6] px-3.5 py-2.5 text-xs font-bold text-[#4E5968]">
+                      {optionModalMenu.default_temp === 'NONE'
+                        ? '온도 옵션이 없는 메뉴입니다.'
+                        : `이 메뉴는 ${optionModalMenu.default_temp} 전용 메뉴입니다.`}
+                    </div>
+
+                    {/* 단일 온도 메뉴 수량 선택 */}
+                    <div className="mt-4 flex items-center justify-between rounded-2xl bg-[#F2F4F6] p-4">
+                      <span className="text-sm font-extrabold text-[#191F28]">
+                        수량 선택
+                      </span>
+                      <div className="flex items-center gap-4">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSelectedQty((q) => Math.max(1, q - 1))
+                          }
+                          className="flex h-10 w-10 items-center justify-center rounded-xl bg-white text-[#191F28] shadow-2xs active:scale-95"
+                        >
+                          <Minus className="h-4 w-4" />
+                        </button>
+                        <span className="w-6 text-center text-lg font-black text-[#191F28]">
+                          {selectedQty}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedQty((q) => q + 1)}
+                          className="flex h-10 w-10 items-center justify-center rounded-xl bg-white text-[#191F28] shadow-2xs active:scale-95"
+                        >
+                          <Plus className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                )}
+
                 <button
                   type="button"
-                  onClick={() => setSelectedQty((q) => Math.max(1, q - 1))}
-                  className="flex h-10 w-10 items-center justify-center rounded-xl bg-white text-[#191F28] shadow-2xs active:scale-95"
+                  disabled={modalTotalQty === 0}
+                  onClick={handleAddToCart}
+                  className="mt-6 w-full rounded-2xl bg-[#3182F6] py-4 text-base font-extrabold text-white shadow-md transition hover:bg-[#1B64DA] active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-[#E5E8EB] disabled:text-[#8B95A1]"
                 >
-                  <Minus className="h-4 w-4" />
-                </button>
-                <span className="w-6 text-center text-lg font-black text-[#191F28]">
-                  {selectedQty}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setSelectedQty((q) => q + 1)}
-                  className="flex h-10 w-10 items-center justify-center rounded-xl bg-white text-[#191F28] shadow-2xs active:scale-95"
-                >
-                  <Plus className="h-4 w-4" />
+                  {modalTotalQty === 0
+                    ? '수량을 선택해 주세요'
+                    : `총 ${modalTotalQty}잔 · ${formatCurrency(modalTotalPrice)} 담기`}
                 </button>
               </div>
             </div>
-
-            <button
-              type="button"
-              onClick={handleAddToCart}
-              className="mt-6 w-full rounded-2xl bg-[#3182F6] py-4 text-base font-extrabold text-white shadow-md transition hover:bg-[#1B64DA] active:scale-[0.99]"
-            >
-              {formatCurrency(optionModalMenu.price * selectedQty)} 담기
-            </button>
-          </div>
-        </div>
-      )}
+          );
+        })()}
 
       {/* 하단 고정 장바구니 바 (Toss Primary CTA Bar) */}
       {totalCount > 0 && (
@@ -1628,12 +1808,12 @@ export default function GuestOrderPage() {
                 <label className="block text-xs font-extrabold text-[#4E5968]">
                   결제 수단 *
                 </label>
-                <div className="mt-1.5 flex gap-2.5">
+                <div className="mt-1.5 flex gap-2">
                   {cafeSettings.allow_transfer !== false && (
                     <button
                       type="button"
                       onClick={() => setPaymentMethod('transfer')}
-                      className={`flex-1 rounded-2xl border-2 py-3.5 text-sm font-extrabold transition ${
+                      className={`flex-1 rounded-2xl border-2 py-3.5 text-xs sm:text-sm font-extrabold transition ${
                         paymentMethod === 'transfer'
                           ? 'border-[#3182F6] bg-[#E8F3FF] text-[#3182F6]'
                           : 'border-transparent bg-[#F2F4F6] text-[#8B95A1]'
@@ -1646,13 +1826,26 @@ export default function GuestOrderPage() {
                     <button
                       type="button"
                       onClick={() => setPaymentMethod('cash')}
-                      className={`flex-1 rounded-2xl border-2 py-3.5 text-sm font-extrabold transition ${
+                      className={`flex-1 rounded-2xl border-2 py-3.5 text-xs sm:text-sm font-extrabold transition ${
                         paymentMethod === 'cash'
                           ? 'border-[#00C471] bg-[#E8FAF0] text-[#00A859]'
                           : 'border-transparent bg-[#F2F4F6] text-[#8B95A1]'
                       }`}
                     >
-                      현금결제 (카운터)
+                      현금결제
+                    </button>
+                  )}
+                  {cafeSettings.allow_coupon !== false && (
+                    <button
+                      type="button"
+                      onClick={() => setPaymentMethod('coupon')}
+                      className={`flex-1 rounded-2xl border-2 py-3.5 text-xs sm:text-sm font-extrabold transition ${
+                        paymentMethod === 'coupon'
+                          ? 'border-[#8B5CF6] bg-[#F3E8FF] text-[#7E22CE]'
+                          : 'border-transparent bg-[#F2F4F6] text-[#8B95A1]'
+                      }`}
+                    >
+                      쿠폰사용
                     </button>
                   )}
                 </div>
@@ -1755,7 +1948,9 @@ export default function GuestOrderPage() {
                       <span className="font-extrabold text-[#191F28]">
                         {selectedReceiptOrder.payment_method === 'transfer'
                           ? '계좌이체'
-                          : '현금결제'}
+                          : selectedReceiptOrder.payment_method === 'coupon'
+                            ? '쿠폰사용'
+                            : '현금결제'}
                       </span>
                     </div>
                   </div>

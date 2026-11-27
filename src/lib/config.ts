@@ -27,6 +27,7 @@ export const DEFAULT_CAFE_SETTINGS: CafeSettings = {
     '현재 예배 시간(또는 재료 준비 중)으로 모바일 QR 주문을 잠시 멈추었습니다. 잠시 후 다시 이용해 주세요!',
   allow_transfer: true,
   allow_cash: true,
+  allow_coupon: true,
 };
 
 export const CATEGORY_LABELS: Record<string, string> = {

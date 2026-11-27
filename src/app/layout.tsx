@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import ClientOnly from '@/components/ClientOnly';
 import './globals.css';
 
 export const metadata: Metadata = {
@@ -12,8 +13,10 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="ko">
-      <body className="min-h-screen font-sans">{children}</body>
+    <html lang="ko" suppressHydrationWarning>
+      <body className="min-h-screen font-sans" suppressHydrationWarning>
+        <ClientOnly>{children}</ClientOnly>
+      </body>
     </html>
   );
 }

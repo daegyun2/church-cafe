@@ -221,7 +221,7 @@ export default function OrderEditModal({
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-600">결제 수단</label>
-              <div className="mt-1 grid grid-cols-2 gap-1.5">
+              <div className="mt-1 grid grid-cols-3 gap-1.5">
                 <button
                   type="button"
                   onClick={() => setPaymentMethod('transfer')}
@@ -243,6 +243,17 @@ export default function OrderEditModal({
                   }`}
                 >
                   현금결제
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPaymentMethod('coupon')}
+                  className={`rounded-lg py-2 text-xs font-bold transition ${
+                    paymentMethod === 'coupon'
+                      ? 'bg-purple-600 text-white shadow-xs'
+                      : 'border border-slate-300 bg-white text-slate-600'
+                  }`}
+                >
+                  쿠폰사용
                 </button>
               </div>
             </div>

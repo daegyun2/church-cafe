@@ -107,6 +107,9 @@ export default function MenuManageModal({
     cafeSettings.allow_transfer !== false
   );
   const [allowCash, setAllowCash] = useState(cafeSettings.allow_cash !== false);
+  const [allowCoupon, setAllowCoupon] = useState(
+    cafeSettings.allow_coupon !== false
+  );
   const [savingSettings, setSavingSettings] = useState(false);
   const [settingsSavedMsg, setSettingsSavedMsg] = useState(false);
 
@@ -283,8 +286,10 @@ export default function MenuManageModal({
       alert('입금 은행명, 계좌번호, 예금주를 모두 입력해 주세요.');
       return;
     }
-    if (!allowTransfer && !allowCash) {
-      alert('계좌이체와 현금결제 중 최소 1개 이상의 결제수단은 켜두어야 합니다.');
+    if (!allowTransfer && !allowCash && !allowCoupon) {
+      alert(
+        '계좌이체, 현금결제, 쿠폰사용 중 최소 1개 이상의 결제수단은 켜두어야 합니다.'
+      );
       return;
     }
 
@@ -301,6 +306,7 @@ export default function MenuManageModal({
         qr_pause_message: qrPauseMessage.trim(),
         allow_transfer: allowTransfer,
         allow_cash: allowCash,
+        allow_coupon: allowCoupon,
       });
       setSettingsSavedMsg(true);
       setTimeout(() => setSettingsSavedMsg(false), 3000);
@@ -1097,6 +1103,17 @@ export default function MenuManageModal({
                       }`}
                     >
                       현금결제 {allowCash ? 'ON' : '숨김'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAllowCoupon(!allowCoupon)}
+                      className={`rounded-lg px-2.5 py-1 text-[11px] font-extrabold transition ${
+                        allowCoupon
+                          ? 'bg-purple-600 text-white'
+                          : 'border border-slate-300 bg-white text-slate-400 line-through'
+                      }`}
+                    >
+                      쿠폰사용 {allowCoupon ? 'ON' : '숨김'}
                     </button>
                   </div>
                 </div>
