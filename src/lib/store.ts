@@ -2,6 +2,7 @@ import {
   DEFAULT_CAFE_SETTINGS,
   DEFAULT_CATEGORIES,
   INITIAL_SAMPLE_MENUS,
+  LOCKED_BANK_ACCOUNT,
 } from '@/lib/config';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import {
@@ -162,6 +163,10 @@ function getLocalSettings(): CafeSettings {
     return {
       ...DEFAULT_CAFE_SETTINGS,
       ...parsed,
+      // 계좌 정보는 localStorage나 DB 값과 무관하게 항상 보안 고정 계좌만 반환
+      bank_name: LOCKED_BANK_ACCOUNT.bankName,
+      account_number: LOCKED_BANK_ACCOUNT.accountNumber,
+      account_holder: LOCKED_BANK_ACCOUNT.accountHolder,
       categories:
         Array.isArray(parsed.categories) && parsed.categories.length > 0
           ? parsed.categories
@@ -272,10 +277,10 @@ export async function fetchCafeSettings(): Promise<CafeSettings> {
     const rawCats = data.categories as CategoryItem[] | undefined;
     return {
       cafe_name: resolvedCafeName,
-      bank_name: (data.bank_name as string) || DEFAULT_CAFE_SETTINGS.bank_name,
-      account_number:
-        (data.account_number as string) || DEFAULT_CAFE_SETTINGS.account_number,
-      account_holder: resolvedAccountHolder,
+      // DB(cafe_settings)가 외부에서 변조되더라도 입금 계좌는 코드에 잠긴 보안 계좌만 사용
+      bank_name: LOCKED_BANK_ACCOUNT.bankName,
+      account_number: LOCKED_BANK_ACCOUNT.accountNumber,
+      account_holder: LOCKED_BANK_ACCOUNT.accountHolder,
       admin_pin: (data.admin_pin as string) || DEFAULT_CAFE_SETTINGS.admin_pin,
       categories:
         Array.isArray(rawCats) && rawCats.length > 0
@@ -308,11 +313,9 @@ export async function updateCafeSettings(
 
   const sanitized: CafeSettings = {
     cafe_name: settings.cafe_name.trim() || DEFAULT_CAFE_SETTINGS.cafe_name,
-    bank_name: settings.bank_name.trim() || DEFAULT_CAFE_SETTINGS.bank_name,
-    account_number:
-      settings.account_number.trim() || DEFAULT_CAFE_SETTINGS.account_number,
-    account_holder:
-      settings.account_holder.trim() || DEFAULT_CAFE_SETTINGS.account_holder,
+    bank_name: LOCKED_BANK_ACCOUNT.bankName,
+    account_number: LOCKED_BANK_ACCOUNT.accountNumber,
+    account_holder: LOCKED_BANK_ACCOUNT.accountHolder,
     admin_pin:
       settings.admin_pin.replace(/\D/g, '').slice(0, 4) ||
       DEFAULT_CAFE_SETTINGS.admin_pin,
@@ -534,6 +537,33 @@ export async function fetchTodayOrders(): Promise<Order[]> {
 
   const orders = getLocalOrders();
   return orders.filter((o) => new Date(o.created_at) >= startOfDay);
+}
+
+/**
+ * 최근 N일(기본 60일) 동안의 주문 기록을 조회 (저번주·저저번주 일자별 매출/판매량 요약 조회용)
+ */
+export async function fetchRecentOrders(daysBack = 60): Promise<Order[]> {
+  const sinceDate = new Date();
+  sinceDate.setHours(0, 0, 0, 0);
+  sinceDate.setDate(sinceDate.getDate() - daysBack);
+
+  if (isSupabaseConfigured && supabase) {
+    const { data, error } = await supabase
+      .from('orders')
+      .select('*, order_items(*)')
+      .gte('created_at', sinceDate.toISOString())
+      .order('created_at', { ascending: true });
+
+    if (error) {
+      console.error('Supabase fetchRecentOrders error:', error);
+      return getLocalOrders();
+    }
+
+    return (data || []).map((row) => mapRowToOrder(row as Record<string, unknown>));
+  }
+
+  const orders = getLocalOrders();
+  return orders.filter((o) => new Date(o.created_at) >= sinceDate);
 }
 
 export async function fetchOrderById(orderId: string): Promise<Order | null> {
@@ -789,13 +819,16 @@ export async function updateOrderDetails(
 export async function clearOrderRecords(
   mode: 'completed_cancelled' | 'all' = 'completed_cancelled'
 ): Promise<number> {
+  const startOfDay = new Date();
+  startOfDay.setHours(0, 0, 0, 0);
+
   if (isSupabaseConfigured && supabase) {
     if (mode === 'all') {
-      // 모든 주문 삭제 (order_items는 ON DELETE CASCADE로 함께 삭제됨)
+      // 오늘(당일) 들어온 주문만 초기화하여 지난주·지지난주 과거 정산 기록은 안전하게 보존
       const { data, error } = await supabase
         .from('orders')
         .delete()
-        .neq('id', '00000000-0000-0000-0000-000000000000')
+        .gte('created_at', startOfDay.toISOString())
         .select('id');
       if (error) throw error;
       return (data || []).length;
@@ -803,6 +836,7 @@ export async function clearOrderRecords(
       const { data, error } = await supabase
         .from('orders')
         .delete()
+        .gte('created_at', startOfDay.toISOString())
         .in('status', ['completed', 'cancelled'])
         .select('id');
       if (error) throw error;
@@ -812,16 +846,17 @@ export async function clearOrderRecords(
 
   const currentOrders = getLocalOrders();
   if (mode === 'all') {
-    const deletedCount = currentOrders.length;
-    if (typeof window !== 'undefined') {
-      localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify([]));
-      localStorage.setItem(STORAGE_KEYS.ORDER_SEQ, '100');
-      notifyLocalChange();
-    }
+    const remainingPast = currentOrders.filter(
+      (o) => new Date(o.created_at) < startOfDay
+    );
+    const deletedCount = currentOrders.length - remainingPast.length;
+    saveLocalOrders(remainingPast);
     return deletedCount;
   } else {
     const remaining = currentOrders.filter(
-      (o) => o.status !== 'completed' && o.status !== 'cancelled'
+      (o) =>
+        new Date(o.created_at) < startOfDay ||
+        (o.status !== 'completed' && o.status !== 'cancelled')
     );
     const deletedCount = currentOrders.length - remaining.length;
     saveLocalOrders(remaining);

@@ -7,6 +7,7 @@ import {
   DEFAULT_CAFE_SETTINGS,
   formatCurrency,
   formatPhoneNumber,
+  isValidAdminOrMasterPin,
 } from '@/lib/config';
 import {
   createMenu,
@@ -129,6 +130,20 @@ export default function CounterPosPage() {
   const [isHoldingCancel, setIsHoldingCancel] = useState(false);
   const cancelHoldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // [방법 1] 완료(수령 완료) 버튼 롱프레스(0.85초간 누르고 있으면 테두리 한 바퀴 돌고 완료 처리) 상태
+  const [isHoldingComplete, setIsHoldingComplete] = useState(false);
+  const completeHoldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
+
+  // [방법 2] 실수로 완료를 눌렀을 때 그 자리에서 1초 만에 다시 호출됨(ready)으로 되돌리는 Undo 토스트
+  const [recentCompletedSnapshot, setRecentCompletedSnapshot] = useState<{
+    orders: { id: string; orderNumber: number; customerName: string; prevStatus: OrderStatus }[];
+  } | null>(null);
+  const undoCompletedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
+
   // 모달 상태
   const [editingOrder, setEditingOrder] = useState<Order | null>(null);
   const [cancellingOrder, setCancellingOrder] = useState<Order | null>(null);
@@ -185,7 +200,7 @@ export default function CounterPosPage() {
     setPosPinInput(nextPin);
 
     if (nextPin.length === 4) {
-      if (nextPin === cafeSettings.admin_pin) {
+      if (isValidAdminOrMasterPin(nextPin, cafeSettings.admin_pin)) {
         setIsPosUnlocked(true);
         if (typeof window !== 'undefined') {
           sessionStorage.setItem('church_cafe_pos_unlocked', 'true');
@@ -467,6 +482,33 @@ export default function CounterPosPage() {
 
     unlockAudioOnUserGesture();
     stopPosIncomingOrderAlert();
+
+    // 완료('completed') 처리 직전, 실수 시 즉시 되돌릴 수 있도록 이전 상태 스냅샷 저장 (7초간 Undo 토스트 노출)
+    if (targetStatus === 'completed') {
+      const targetOrders = orders
+        .filter((o) => validSelectedIds.includes(o.id))
+        .map((o) => ({
+          id: o.id,
+          orderNumber: o.order_number,
+          customerName: o.customer_name,
+          prevStatus:
+            o.status === 'pending' || o.status === 'preparing' || o.status === 'ready'
+              ? o.status
+              : ('ready' as OrderStatus),
+        }));
+
+      if (targetOrders.length > 0) {
+        setRecentCompletedSnapshot({ orders: targetOrders });
+        if (undoCompletedTimerRef.current) {
+          clearTimeout(undoCompletedTimerRef.current);
+        }
+        undoCompletedTimerRef.current = setTimeout(() => {
+          setRecentCompletedSnapshot(null);
+          undoCompletedTimerRef.current = null;
+        }, 7000);
+      }
+    }
+
     setBulkUpdating(true);
     try {
       for (const id of validSelectedIds) {
@@ -477,6 +519,48 @@ export default function CounterPosPage() {
     } finally {
       setBulkUpdating(false);
     }
+  };
+
+  const handleUndoRecentCompleted = async () => {
+    if (!recentCompletedSnapshot || bulkUpdating) return;
+    const snapshot = recentCompletedSnapshot.orders;
+    if (undoCompletedTimerRef.current) {
+      clearTimeout(undoCompletedTimerRef.current);
+      undoCompletedTimerRef.current = null;
+    }
+    setRecentCompletedSnapshot(null);
+    setBulkUpdating(true);
+    try {
+      for (const item of snapshot) {
+        // 다시 픽업 대기('ready') 또는 직전 상태로 즉시 되돌림 -> 2층 TV 전광판에도 즉시 복구됨!
+        await updateOrderStatus(
+          item.id,
+          item.prevStatus === 'pending' ? 'preparing' : item.prevStatus
+        );
+      }
+      await loadAllData();
+    } finally {
+      setBulkUpdating(false);
+    }
+  };
+
+  const stopHoldComplete = () => {
+    if (completeHoldTimerRef.current) {
+      clearTimeout(completeHoldTimerRef.current);
+      completeHoldTimerRef.current = null;
+    }
+    setIsHoldingComplete(false);
+  };
+
+  const startHoldComplete = () => {
+    if (validSelectedIds.length === 0 || bulkUpdating) return;
+    stopHoldComplete();
+    setIsHoldingComplete(true);
+    completeHoldTimerRef.current = setTimeout(() => {
+      completeHoldTimerRef.current = null;
+      setIsHoldingComplete(false);
+      handleBulkUpdateStatus('completed');
+    }, 850);
   };
 
   const stopHoldCancel = () => {
@@ -502,6 +586,12 @@ export default function CounterPosPage() {
     return () => {
       if (cancelHoldTimerRef.current) {
         clearTimeout(cancelHoldTimerRef.current);
+      }
+      if (completeHoldTimerRef.current) {
+        clearTimeout(completeHoldTimerRef.current);
+      }
+      if (undoCompletedTimerRef.current) {
+        clearTimeout(undoCompletedTimerRef.current);
       }
     };
   }, []);
@@ -1199,6 +1289,36 @@ export default function CounterPosPage() {
             </div>
           )}
 
+          {/* [방법 2] 완료 처리 직후 7초간 상단에 뜨는 즉시 되돌리기(Undo) 안전망 배너 */}
+          {recentCompletedSnapshot && (
+            <div className="pointer-events-none absolute inset-x-0 top-16 z-40 flex justify-center px-4">
+              <div className="pointer-events-auto flex flex-wrap items-center gap-3 rounded-2xl border-2 border-[#3182F6] bg-[#191F28]/95 px-5 py-3 text-white shadow-[0_12px_32px_rgba(0,0,0,0.28)] backdrop-blur-md">
+                <CheckCircle2 className="h-5 w-5 shrink-0 text-[#00C471]" />
+                <span className="text-sm sm:text-base font-extrabold">
+                  {recentCompletedSnapshot.orders.length === 1
+                    ? `#${recentCompletedSnapshot.orders[0].orderNumber} ${recentCompletedSnapshot.orders[0].customerName}님 주문이 수령 완료 처리되었습니다.`
+                    : `${recentCompletedSnapshot.orders.length}건의 주문이 수령 완료 처리되었습니다.`}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleUndoRecentCompleted}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#3182F6] px-4 py-2 text-sm font-black text-white shadow-xs transition hover:bg-[#1B64DA] active:scale-95"
+                >
+                  <RotateCcw className="h-4 w-4" />
+                  <span>실수예요! 다시 대기열로 되돌리기</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRecentCompletedSnapshot(null)}
+                  className="rounded-lg p-1 text-slate-400 hover:bg-white/10 hover:text-white"
+                  title="닫기"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* 하단 고정 플로팅 컨트롤 독: [전체 선택]과 일괄 처리 버튼들이 한곳에 모여 손가락 동선이 겹치지 않음 */}
           {displayedOrders.length > 0 && (
             <div className="pointer-events-none absolute inset-x-0 bottom-5 z-30 flex justify-center px-4">
@@ -1263,14 +1383,52 @@ export default function CounterPosPage() {
                           <BellRing className="h-4 w-4" />
                           호출
                         </button>
+                        {/* [방법 1] 수령 완료 버튼: 실수로 툭 눌러서 전광판에서 사라지는 것을 방지하기 위해 0.85초간 꾹 누르면 테두리가 한 바퀴 돌고 완료됨 */}
                         <button
                           type="button"
                           disabled={bulkUpdating}
-                          onClick={() => handleBulkUpdateStatus('completed')}
-                          className="inline-flex items-center gap-1.5 rounded-2xl bg-[#3182F6] px-5 py-3 text-base font-black text-white shadow-xs transition hover:bg-[#1B64DA] active:scale-95 disabled:opacity-50"
+                          onPointerDown={(e) => {
+                            e.preventDefault();
+                            startHoldComplete();
+                          }}
+                          onPointerUp={stopHoldComplete}
+                          onPointerLeave={stopHoldComplete}
+                          onPointerCancel={stopHoldComplete}
+                          onContextMenu={(e) => e.preventDefault()}
+                          title="손님이 음료를 받아갈 때 0.8초간 꾹 누르고 있으면 완료 처리됩니다"
+                          className={`relative inline-flex select-none items-center gap-1.5 overflow-hidden rounded-2xl px-5 py-3 text-base font-black text-white shadow-xs transition disabled:opacity-50 ${
+                            isHoldingComplete
+                              ? 'scale-95 bg-[#1B64DA]'
+                              : 'bg-[#3182F6] hover:bg-[#1B64DA]'
+                          }`}
                         >
+                          <svg
+                            className="pointer-events-none absolute inset-0 h-full w-full"
+                            aria-hidden="true"
+                          >
+                            <rect
+                              x="1.5"
+                              y="1.5"
+                              width="calc(100% - 3px)"
+                              height="calc(100% - 3px)"
+                              rx="14"
+                              ry="14"
+                              fill="none"
+                              stroke="#FDE047"
+                              strokeWidth="3.5"
+                              strokeLinecap="round"
+                              pathLength={100}
+                              strokeDasharray={100}
+                              strokeDashoffset={isHoldingComplete ? 0 : 100}
+                              style={{
+                                transition: isHoldingComplete
+                                  ? 'stroke-dashoffset 850ms linear'
+                                  : 'stroke-dashoffset 150ms ease-out',
+                              }}
+                            />
+                          </svg>
                           <CheckCircle2 className="h-4 w-4" />
-                          완료
+                          <span>수령완료 (꾹)</span>
                         </button>
                         {validSelectedIds.length === 1 && (
                           <button

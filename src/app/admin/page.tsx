@@ -2,11 +2,16 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { DEFAULT_CAFE_SETTINGS, formatCurrency } from '@/lib/config';
+import {
+  DEFAULT_CAFE_SETTINGS,
+  formatCurrency,
+  isValidAdminOrMasterPin,
+} from '@/lib/config';
 import { generateQrMatrix } from '@/lib/qrcode';
 import {
   clearOrderRecords,
   fetchCafeSettings,
+  fetchRecentOrders,
   fetchTodayOrders,
   subscribeCafeRealtime,
 } from '@/lib/store';
@@ -16,6 +21,7 @@ import {
   ArrowLeft,
   Banknote,
   BarChart3,
+  CalendarDays,
   Check,
   CheckCircle2,
   Clock,
@@ -44,6 +50,40 @@ interface MenuSalesStat {
   totalRevenue: number;
 }
 
+function toLocalDateKey(isoStr: string): string {
+  const d = new Date(isoStr);
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function formatDateKeyKorean(dateKey: string): string {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  if (!y || !m || !d) return dateKey;
+  const dateObj = new Date(y, m - 1, d);
+  return dateObj.toLocaleDateString('ko-KR', {
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+    weekday: 'long',
+  });
+}
+
+function getRelativeDayBadge(dateKey: string, todayKey: string): string {
+  if (dateKey === todayKey) return '오늘';
+  const [ty, tm, td] = todayKey.split('-').map(Number);
+  const [dy, dm, dd] = dateKey.split('-').map(Number);
+  const todayMs = new Date(ty, tm - 1, td).getTime();
+  const targetMs = new Date(dy, dm - 1, dd).getTime();
+  const diffDays = Math.round((todayMs - targetMs) / 86400000);
+  if (diffDays === 1) return '어제';
+  if (diffDays >= 5 && diffDays <= 9) return '저번주';
+  if (diffDays >= 12 && diffDays <= 16) return '저저번주';
+  if (diffDays >= 19 && diffDays <= 23) return '3주 전';
+  return `${diffDays}일 전`;
+}
+
 export default function AdminSettlementPage() {
   const [cafeSettings, setCafeSettings] = useState<CafeSettings>(
     DEFAULT_CAFE_SETTINGS
@@ -52,7 +92,11 @@ export default function AdminSettlementPage() {
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState(false);
 
-  const [orders, setOrders] = useState<Order[]>([]);
+  const todayKey = useMemo(() => toLocalDateKey(new Date().toISOString()), []);
+  const [selectedDateKey, setSelectedDateKey] = useState<string>(() =>
+    toLocalDateKey(new Date().toISOString())
+  );
+  const [allRecentOrders, setAllRecentOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(false);
 
   // 액션 피드백 및 모달 상태
@@ -77,12 +121,17 @@ export default function AdminSettlementPage() {
   const loadOrders = useCallback(async () => {
     setLoading(true);
     try {
-      const [s, data] = await Promise.all([
+      const [s, todayData, recentData] = await Promise.all([
         fetchCafeSettings(),
         fetchTodayOrders(),
+        fetchRecentOrders(60),
       ]);
       setCafeSettings(s);
-      setOrders(data);
+      // recentData와 todayData 병합(중복 제거)
+      const mergedMap = new Map<string, Order>();
+      for (const o of recentData) mergedMap.set(o.id, o);
+      for (const o of todayData) mergedMap.set(o.id, o);
+      setAllRecentOrders(Array.from(mergedMap.values()));
     } finally {
       setLoading(false);
     }
@@ -115,7 +164,7 @@ export default function AdminSettlementPage() {
     setPinInput(nextPin);
 
     if (nextPin.length === 4) {
-      if (nextPin === cafeSettings.admin_pin) {
+      if (isValidAdminOrMasterPin(nextPin, cafeSettings.admin_pin)) {
         setUnlocked(true);
       } else {
         setPinError(true);
@@ -130,7 +179,92 @@ export default function AdminSettlementPage() {
   };
 
   // ==========================================================================
-  // 정산 데이터 계산
+  // 일자별 과거 정산 아카이브 (오늘 + 저번주 + 저저번주 등 주문이 있었던 날짜별 요약)
+  // ==========================================================================
+  const dailySummaries = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        dateKey: string;
+        orders: Order[];
+        completedCount: number;
+        totalCups: number;
+        totalRevenue: number;
+        topMenuText: string;
+      }
+    >();
+
+    // 오늘은 주문이 0건이어도 항상 목록 첫 번째에 포함
+    map.set(todayKey, {
+      dateKey: todayKey,
+      orders: [],
+      completedCount: 0,
+      totalCups: 0,
+      totalRevenue: 0,
+      topMenuText: '내역 없음',
+    });
+
+    for (const o of allRecentOrders) {
+      const key = toLocalDateKey(o.created_at);
+      if (!map.has(key)) {
+        map.set(key, {
+          dateKey: key,
+          orders: [],
+          completedCount: 0,
+          totalCups: 0,
+          totalRevenue: 0,
+          topMenuText: '내역 없음',
+        });
+      }
+      map.get(key)!.orders.push(o);
+    }
+
+    const list = Array.from(map.values()).map((entry) => {
+      const comp = entry.orders.filter((o) => o.status === 'completed');
+      const revenue = comp.reduce((s, o) => s + o.total_amount, 0);
+      let cups = 0;
+      const menuCount = new Map<string, number>();
+      for (const o of comp) {
+        for (const item of o.items) {
+          cups += item.quantity;
+          menuCount.set(
+            item.menu_name,
+            (menuCount.get(item.menu_name) || 0) + item.quantity
+          );
+        }
+      }
+      const sortedMenus = Array.from(menuCount.entries()).sort(
+        (a, b) => b[1] - a[1]
+      );
+      const topMenuText =
+        sortedMenus.length > 0
+          ? `${sortedMenus[0][0]} ${sortedMenus[0][1]}잔${
+              sortedMenus.length > 1 ? ` 외 ${sortedMenus.length - 1}종` : ''
+            }`
+          : '완료 주문 없음';
+
+      return {
+        ...entry,
+        completedCount: comp.length,
+        totalCups: cups,
+        totalRevenue: revenue,
+        topMenuText,
+      };
+    });
+
+    return list.sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+  }, [allRecentOrders, todayKey]);
+
+  // 현재 선택된 날짜(오늘 또는 저번주/저저번주 특정 날짜)의 주문 목록
+  const orders = useMemo(() => {
+    const found = dailySummaries.find((d) => d.dateKey === selectedDateKey);
+    return found ? found.orders : [];
+  }, [dailySummaries, selectedDateKey]);
+
+  const isViewingToday = selectedDateKey === todayKey;
+
+  // ==========================================================================
+  // 정산 데이터 계산 (선택된 날짜 기준)
   // ==========================================================================
   const completedOrders = orders.filter((o) => o.status === 'completed');
   const activeOrders = orders.filter(
@@ -206,14 +340,9 @@ export default function AdminSettlementPage() {
 
   const totalSoldCups = menuSalesList.reduce((s, m) => s + m.totalQty, 0);
 
-  const todayFormatted = new Date().toLocaleDateString('ko-KR', {
-    year: 'numeric',
-    month: 'long',
-    day: 'numeric',
-    weekday: 'long',
-  });
+  const todayFormatted = formatDateKeyKorean(selectedDateKey);
 
-  const todayIsoDate = new Date().toISOString().slice(0, 10);
+  const todayIsoDate = selectedDateKey;
 
   // ==========================================================================
   // 1. 카톡용 정산 텍스트 생성 및 복사
@@ -441,7 +570,7 @@ export default function AdminSettlementPage() {
   // ==========================================================================
   const handleConfirmClearOrders = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (confirmPinInput !== cafeSettings.admin_pin) {
+    if (!isValidAdminOrMasterPin(confirmPinInput, cafeSettings.admin_pin)) {
       setConfirmPinError(true);
       return;
     }
@@ -594,6 +723,76 @@ export default function AdminSettlementPage() {
             </button>
           </div>
         </header>
+
+        {/* ==================================================================
+            저번주 · 저저번주 등 과거 영업일 정산 요약 아카이브 (클릭 시 해당 날짜 상세 정산 조회)
+        ================================================================== */}
+        <div className="rounded-[26px] bg-white p-5 shadow-[0_2px_16px_rgba(0,0,0,0.04)]">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <CalendarDays className="h-4 w-4 text-[#3182F6]" />
+              <h2 className="text-sm font-black text-[#191F28]">
+                일자별 영업 · 정산 기록 요약 (오늘 · 저번주 · 저저번주)
+              </h2>
+            </div>
+            {!isViewingToday && (
+              <button
+                type="button"
+                onClick={() => setSelectedDateKey(todayKey)}
+                className="rounded-xl bg-[#E8F3FF] px-3 py-1 text-xs font-extrabold text-[#3182F6] hover:bg-[#D4E8FF]"
+              >
+                오늘 정산으로 돌아가기
+              </button>
+            )}
+          </div>
+
+          <div className="flex gap-2.5 overflow-x-auto pb-1">
+            {dailySummaries.map((day) => {
+              const isSelected = day.dateKey === selectedDateKey;
+              const badge = getRelativeDayBadge(day.dateKey, todayKey);
+              const [, m, d] = day.dateKey.split('-');
+              return (
+                <button
+                  key={day.dateKey}
+                  type="button"
+                  onClick={() => setSelectedDateKey(day.dateKey)}
+                  className={`flex min-w-[175px] shrink-0 flex-col justify-between rounded-2xl border-2 p-3.5 text-left transition active:scale-[0.98] ${
+                    isSelected
+                      ? 'border-[#3182F6] bg-[#F4F8FF] shadow-xs'
+                      : 'border-transparent bg-[#F2F4F6] hover:bg-[#E5E8EB]/70'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-black text-[#191F28]">
+                      {Number(m)}월 {Number(d)}일
+                    </span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                        day.dateKey === todayKey
+                          ? 'bg-[#3182F6] text-white'
+                          : isSelected
+                            ? 'bg-[#191F28] text-white'
+                            : 'bg-white text-[#4E5968]'
+                      }`}
+                    >
+                      {badge}
+                    </span>
+                  </div>
+
+                  <p className="mt-2 text-lg font-black text-[#191F28]">
+                    {formatCurrency(day.totalRevenue)}
+                  </p>
+                  <p className="mt-0.5 truncate text-[11px] font-bold text-[#4E5968]">
+                    완료 {day.completedCount}건 · 총 {day.totalCups}잔
+                  </p>
+                  <p className="mt-0.5 truncate text-[10px] font-semibold text-[#8B95A1]">
+                    인기: {day.topMenuText}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+        </div>
 
         {/* ==================================================================
             정산 결과 내보내기 & 기록 정리 툴바 (정산 텍스트 복사 / 내 폰으로 QR / 엑셀 / 초기화)

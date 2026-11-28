@@ -4,8 +4,10 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   DEFAULT_CAFE_SETTINGS,
   DEFAULT_CATEGORIES,
+  LOCKED_BANK_ACCOUNT,
   formatCurrency,
   getCategoryLabel,
+  isValidAdminOrMasterPin,
 } from '@/lib/config';
 import {
   CafeSettings,
@@ -25,6 +27,7 @@ import {
   Edit3,
   Eye,
   EyeOff,
+  Flame,
   FolderPlus,
   Lock,
   PauseCircle,
@@ -32,6 +35,7 @@ import {
   Plus,
   PlusCircle,
   Save,
+  Snowflake,
   Sparkles,
   Trash2,
   X,
@@ -286,31 +290,20 @@ export default function MenuManageModal({
       alert('선교카페 이름을 입력해 주세요.');
       return;
     }
-    if (!bankName.trim() || !accountNumber.trim() || !accountHolder.trim()) {
-      alert('입금 은행명, 계좌번호, 예금주를 모두 입력해 주세요.');
-      return;
-    }
-    if (!allowTransfer && !allowCash && !allowCoupon) {
-      alert(
-        '계좌이체, 현금결제, 쿠폰사용 중 최소 1개 이상의 결제수단은 켜두어야 합니다.'
-      );
-      return;
-    }
-
     setSavingSettings(true);
     try {
       await onUpdateSettings({
         cafe_name: cafeName.trim(),
-        bank_name: bankName.trim(),
-        account_number: accountNumber.trim(),
-        account_holder: accountHolder.trim(),
+        bank_name: LOCKED_BANK_ACCOUNT.bankName,
+        account_number: LOCKED_BANK_ACCOUNT.accountNumber,
+        account_holder: LOCKED_BANK_ACCOUNT.accountHolder,
         admin_pin: cafeSettings.admin_pin,
         categories,
         is_qr_order_enabled: isQrOrderEnabled,
         qr_pause_message: qrPauseMessage.trim(),
-        allow_transfer: allowTransfer,
-        allow_cash: allowCash,
-        allow_coupon: allowCoupon,
+        allow_transfer: true,
+        allow_cash: true,
+        allow_coupon: true,
       });
       setSettingsSavedMsg(true);
       setTimeout(() => setSettingsSavedMsg(false), 3000);
@@ -322,11 +315,11 @@ export default function MenuManageModal({
     }
   };
 
-  // 비밀번호(PIN) 별도 보안 변경 핸들러
+  // 비밀번호(PIN) 별도 보안 변경 핸들러 (현재 PIN 또는 마스터 비상 PIN으로 인증 가능)
   const handlePinChangeSubmit = async () => {
     setPinChangeError(null);
 
-    if (currentPinInput !== cafeSettings.admin_pin) {
+    if (!isValidAdminOrMasterPin(currentPinInput, cafeSettings.admin_pin)) {
       setPinChangeError('현재 비밀번호가 일치하지 않습니다.');
       return;
     }
@@ -338,7 +331,7 @@ export default function MenuManageModal({
       setPinChangeError('새 비밀번호와 확인 입력이 서로 일치하지 않습니다.');
       return;
     }
-    if (newPinInput === currentPinInput) {
+    if (newPinInput === cafeSettings.admin_pin) {
       setPinChangeError('기존 비밀번호와 다른 새로운 4자리 숫자를 입력해 주세요.');
       return;
     }
@@ -479,43 +472,43 @@ export default function MenuManageModal({
       : orderedMenus.filter((m) => m.category === filterCat);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
-      <div className="flex h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
-        {/* 상단 헤더 & 탭 전환 */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-slate-900 px-6 py-4 text-white">
-          <div className="flex items-center gap-3">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 sm:p-5 backdrop-blur-xs">
+      <div className="flex h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-[28px] bg-[#F2F4F6] text-[#191F28] shadow-[0_20px_60px_rgba(0,0,0,0.2)]">
+        {/* 상단 헤더 & 탭 전환 (POS와 100% 통일된 토스 화이트 & 블루 디자인) */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5E8EB] bg-white px-6 py-4">
+          <div className="flex items-center gap-1.5 rounded-2xl bg-[#F2F4F6] p-1">
             <button
               type="button"
               onClick={() => setActiveTab('menus')}
-              className={`flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-black transition ${
+              className={`flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-black transition ${
                 activeTab === 'menus'
-                  ? 'bg-amber-500 text-slate-950 shadow-sm'
-                  : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                  ? 'bg-white text-[#3182F6] shadow-2xs'
+                  : 'text-[#6B7684] hover:text-[#191F28]'
               }`}
             >
               <Coffee className="h-4 w-4" />
-              1. 판매 메뉴 · 카테고리 · 품절/숨김 관리
+              메뉴 · 품절 관리
             </button>
 
             <button
               type="button"
               onClick={() => setActiveTab('settings')}
-              className={`flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-black transition ${
+              className={`flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-black transition ${
                 activeTab === 'settings'
-                  ? 'bg-amber-500 text-slate-950 shadow-sm'
-                  : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                  ? 'bg-white text-[#3182F6] shadow-2xs'
+                  : 'text-[#6B7684] hover:text-[#191F28]'
               }`}
             >
               <Building2 className="h-4 w-4" />
-              2. 카페정보 · 계좌 · 운영일시중지 · PIN 설정
+              카페 · 계좌 · PIN 설정
             </button>
           </div>
 
           <button
             onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-300 hover:bg-slate-800 hover:text-white"
+            className="rounded-full bg-[#F2F4F6] p-2 text-[#4E5968] transition hover:bg-[#E5E8EB] hover:text-[#191F28]"
           >
-            <X className="h-6 w-6" />
+            <X className="h-5 w-5" />
           </button>
         </div>
 
@@ -525,20 +518,20 @@ export default function MenuManageModal({
         {activeTab === 'menus' ? (
           <div className="grid flex-1 grid-cols-1 overflow-hidden lg:grid-cols-12">
             {/* 좌측: 카테고리 바 + 메뉴 목록 (7 cols) */}
-            <div className="flex flex-col overflow-hidden border-b border-slate-200 lg:col-span-7 lg:border-r lg:border-b-0">
-              <div className="border-b border-slate-200 bg-slate-50 px-4 py-3">
+            <div className="flex flex-col overflow-hidden border-b border-[#E5E8EB] bg-white lg:col-span-7 lg:border-r lg:border-b-0">
+              <div className="border-b border-[#F2F4F6] bg-white px-5 py-3.5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
                     <button
                       type="button"
                       onClick={() => setFilterCat('all')}
-                      className={`shrink-0 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                      className={`shrink-0 rounded-xl px-3.5 py-1.5 text-xs font-extrabold transition ${
                         filterCat === 'all'
-                          ? 'bg-slate-900 text-white'
-                          : 'bg-white text-slate-600 hover:bg-slate-200'
+                          ? 'bg-[#3182F6] text-white shadow-2xs'
+                          : 'bg-[#F2F4F6] text-[#4E5968] hover:bg-[#E5E8EB]'
                       }`}
                     >
-                      전체 메뉴
+                      전체 ({orderedMenus.length})
                     </button>
                     {categories.map((cat) => {
                       const isCatHidden = cat.is_visible === false;
@@ -547,21 +540,16 @@ export default function MenuManageModal({
                           key={cat.id}
                           type="button"
                           onClick={() => setFilterCat(cat.id)}
-                          className={`inline-flex shrink-0 items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                          className={`inline-flex shrink-0 items-center gap-1 rounded-xl px-3.5 py-1.5 text-xs font-extrabold transition ${
                             filterCat === cat.id
-                              ? 'bg-slate-900 text-white'
+                              ? 'bg-[#3182F6] text-white shadow-2xs'
                               : isCatHidden
-                                ? 'border border-dashed border-slate-300 bg-slate-100 text-slate-400'
-                                : 'bg-white text-slate-600 hover:bg-slate-200'
+                                ? 'border border-dashed border-[#D1D6DB] bg-[#F9FAFB] text-[#8B95A1]'
+                                : 'bg-[#F2F4F6] text-[#4E5968] hover:bg-[#E5E8EB]'
                           }`}
                         >
                           {isCatHidden && <EyeOff className="h-3 w-3" />}
                           <span>{cat.name}</span>
-                          {isCatHidden && (
-                            <span className="text-[10px] font-extrabold">
-                              (숨김)
-                            </span>
-                          )}
                         </button>
                       );
                     })}
@@ -570,26 +558,26 @@ export default function MenuManageModal({
                   <button
                     type="button"
                     onClick={() => setIsEditingCategories(!isEditingCategories)}
-                    className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-extrabold transition ${
+                    className={`inline-flex shrink-0 items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-extrabold transition ${
                       isEditingCategories
-                        ? 'border-amber-500 bg-amber-500 text-slate-950'
-                        : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                        ? 'bg-[#191F28] text-white'
+                        : 'bg-[#E8F3FF] text-[#3182F6] hover:bg-[#D4E8FF]'
                     }`}
                   >
                     <FolderPlus className="h-3.5 w-3.5" />
-                    {isEditingCategories ? '편집 닫기' : '+ 카테고리 편집/숨김'}
+                    {isEditingCategories ? '편집 닫기' : '카테고리 편집'}
                   </button>
                 </div>
 
                 {/* 카테고리 추가 / 일시숨김 / 이름변경 / 삭제 패널 */}
                 {isEditingCategories && (
-                  <div className="mt-3 rounded-xl border border-amber-300 bg-amber-50/70 p-3.5">
-                    <div className="mb-2 flex flex-wrap items-center justify-between gap-1">
-                      <span className="text-xs font-extrabold text-amber-950">
-                        카테고리(분류 탭) 추가 · 잠깐 숨겨두기 · 이름 수정 · 삭제
+                  <div className="mt-3 rounded-2xl border border-[#D4E8FF] bg-[#F4F8FF] p-3.5">
+                    <div className="mb-2.5 flex flex-wrap items-center justify-between gap-1">
+                      <span className="text-xs font-extrabold text-[#191F28]">
+                        카테고리 관리 (추가 · 숨김 · 이름 변경 · 삭제)
                       </span>
-                      <span className="text-[11px] font-semibold text-amber-800">
-                        💡 지우지 않고 [노출중/숨김됨]을 누르면 해당 분류와 메뉴가 잠깐 감춰집니다
+                      <span className="text-[11px] font-semibold text-[#4E5968]">
+                        [노출/숨김]을 누르면 메뉴를 지우지 않고 탭을 감출 수 있어요
                       </span>
                     </div>
 
@@ -599,10 +587,10 @@ export default function MenuManageModal({
                         return (
                           <div
                             key={cat.id}
-                            className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 shadow-2xs transition ${
+                            className={`flex items-center gap-1.5 rounded-xl border px-3 py-1.5 transition ${
                               isCatHidden
-                                ? 'border-dashed border-slate-300 bg-slate-100 opacity-75'
-                                : 'border-slate-300 bg-white'
+                                ? 'border-dashed border-[#D1D6DB] bg-white/70 opacity-70'
+                                : 'border-[#E5E8EB] bg-white shadow-2xs'
                             }`}
                           >
                             {renamingCatId === cat.id ? (
@@ -613,7 +601,7 @@ export default function MenuManageModal({
                                   onChange={(e) =>
                                     setRenamingCatText(e.target.value)
                                   }
-                                  className="w-28 rounded border border-amber-500 px-2 py-0.5 text-xs font-bold text-slate-900 focus:outline-none"
+                                  className="w-28 rounded-lg border border-[#3182F6] px-2 py-0.5 text-xs font-bold text-[#191F28] focus:outline-none"
                                   autoFocus
                                 />
                                 <button
@@ -621,14 +609,14 @@ export default function MenuManageModal({
                                   onClick={() =>
                                     handleSaveRenameCategory(cat.id)
                                   }
-                                  className="rounded bg-slate-900 px-2 py-0.5 text-[11px] font-bold text-white"
+                                  className="rounded-lg bg-[#3182F6] px-2 py-0.5 text-[11px] font-bold text-white"
                                 >
                                   저장
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => setRenamingCatId(null)}
-                                  className="text-xs text-slate-400 hover:text-slate-600"
+                                  className="text-xs text-[#8B95A1] hover:text-[#4E5968]"
                                 >
                                   취소
                                 </button>
@@ -638,14 +626,13 @@ export default function MenuManageModal({
                                 <span
                                   className={`text-xs font-extrabold ${
                                     isCatHidden
-                                      ? 'line-through text-slate-400'
-                                      : 'text-slate-800'
+                                      ? 'line-through text-[#8B95A1]'
+                                      : 'text-[#191F28]'
                                   }`}
                                 >
                                   {cat.name}
                                 </span>
 
-                                {/* 카테고리 잠깐 숨겨두기 토글 버튼 */}
                                 <button
                                   type="button"
                                   onClick={() =>
@@ -656,19 +643,19 @@ export default function MenuManageModal({
                                       ? '클릭하여 다시 화면에 노출하기'
                                       : '삭제하지 않고 잠깐 숨겨두기'
                                   }
-                                  className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-extrabold transition ${
+                                  className={`inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[10px] font-extrabold transition ${
                                     isCatHidden
-                                      ? 'bg-slate-700 text-white'
-                                      : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                                      ? 'bg-[#4E5968] text-white'
+                                      : 'bg-[#E8F3FF] text-[#3182F6] hover:bg-[#D4E8FF]'
                                   }`}
                                 >
                                   {isCatHidden ? (
                                     <>
-                                      <EyeOff className="h-3 w-3" /> 숨김됨
+                                      <EyeOff className="h-3 w-3" /> 숨김
                                     </>
                                   ) : (
                                     <>
-                                      <Eye className="h-3 w-3" /> 노출중
+                                      <Eye className="h-3 w-3" /> 노출
                                     </>
                                   )}
                                 </button>
@@ -680,15 +667,15 @@ export default function MenuManageModal({
                                     setRenamingCatText(cat.name);
                                   }}
                                   title="카테고리 이름 바꾸기"
-                                  className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                                  className="rounded p-0.5 text-[#8B95A1] hover:bg-[#F2F4F6] hover:text-[#191F28]"
                                 >
                                   <Edit3 className="h-3 w-3" />
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => handleDeleteCategory(cat)}
-                                  title="카테고리 영구 삭제"
-                                  className="rounded p-0.5 text-rose-400 hover:bg-rose-50 hover:text-rose-600"
+                                  title="카테고리 삭제"
+                                  className="rounded p-0.5 text-[#F04452] hover:bg-[#FFEEEE]"
                                 >
                                   <X className="h-3.5 w-3.5" />
                                 </button>
@@ -705,163 +692,152 @@ export default function MenuManageModal({
                     >
                       <input
                         type="text"
-                        placeholder="새 카테고리 이름 (예: 시즌 음료, 빙수, 베이커리)"
+                        placeholder="새 카테고리 이름 (예: 시즌 음료, 디저트)"
                         value={newCategoryName}
                         onChange={(e) => setNewCategoryName(e.target.value)}
-                        className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-900 focus:border-slate-900 focus:outline-none"
+                        className="flex-1 rounded-xl border border-[#E5E8EB] bg-white px-3 py-2 text-xs font-bold text-[#191F28] focus:border-[#3182F6] focus:outline-none"
                       />
                       <button
                         type="submit"
                         disabled={!newCategoryName.trim()}
-                        className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-extrabold text-white hover:bg-slate-800 disabled:bg-slate-300"
+                        className="inline-flex items-center gap-1 rounded-xl bg-[#3182F6] px-3.5 py-2 text-xs font-extrabold text-white hover:bg-[#1B64DA] disabled:bg-[#D1D6DB]"
                       >
                         <Plus className="h-3.5 w-3.5" />
-                        카테고리 추가
+                        추가
                       </button>
                     </form>
                   </div>
                 )}
               </div>
 
-              {/* 품절 vs 숨김 vs 순서변경 안내 도움말 바 */}
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-white px-4 py-2 text-[11px] text-slate-500">
-                <span>
-                  • <strong className="text-slate-800">순서 변경</strong>: 왼쪽{' '}
-                  <strong className="text-slate-800">☰ (3줄 바)</strong>를 길게 눌러 위·아래로 끌어서 순서 이동
-                </span>
-                <span>
-                  • <strong className="text-rose-600">품절</strong>: 선택 차단 /{' '}
-                  <strong className="text-slate-700">숨김</strong>: 메뉴판에서 감춤
-                </span>
-              </div>
-
-              {/* 메뉴 리스트 */}
-              <div className="flex-1 divide-y divide-slate-100 overflow-y-auto p-4">
+              {/* 메뉴 리스트 (한 줄에 가격·카테고리가 꺾이지 않고 행 클릭 시 바로 우측 수정 연결) */}
+              <div className="flex-1 divide-y divide-[#F2F4F6] overflow-y-auto px-4 py-2">
                 {filteredMenus.length === 0 ? (
-                  <div className="py-12 text-center text-xs font-semibold text-slate-400">
-                    이 카테고리에 등록된 메뉴가 없습니다. 오른쪽에서 메뉴를 추가해 보세요!
+                  <div className="py-16 text-center text-xs font-semibold text-[#8B95A1]">
+                    등록된 메뉴가 없습니다. 오른쪽에서 새 메뉴를 추가해 보세요!
                   </div>
                 ) : (
-                  filteredMenus.map((menu, idx) => {
+                  filteredMenus.map((menu) => {
                     const isCatHidden = hiddenCatIds.has(menu.category);
                     const isEffectivelyHidden = !menu.is_visible || isCatHidden;
                     const isDragging = draggingMenuId === menu.id;
+                    const isEditingThis = editingMenuId === menu.id;
 
                     return (
                       <div
                         key={menu.id}
                         data-menu-row-id={menu.id}
-                        className={`flex items-center justify-between gap-2.5 rounded-xl px-2 py-3 transition ${
+                        onClick={() => handleStartEdit(menu)}
+                        className={`group flex cursor-pointer items-center justify-between gap-3 rounded-2xl px-3 py-3 transition ${
                           isDragging
-                            ? 'z-10 scale-[1.01] bg-blue-50/90 shadow-md ring-2 ring-blue-500'
-                            : editingMenuId === menu.id
-                              ? 'bg-amber-50/80 ring-1 ring-amber-400'
+                            ? 'z-10 scale-[1.01] bg-[#E8F3FF] shadow-md ring-2 ring-[#3182F6]'
+                            : isEditingThis
+                              ? 'bg-[#F4F8FF] ring-2 ring-[#3182F6]'
                               : isEffectivelyHidden
-                                ? 'bg-slate-50/70 opacity-60'
-                                : 'hover:bg-slate-50'
+                                ? 'opacity-55 hover:bg-[#F9FAFB]'
+                                : 'hover:bg-[#F9FAFB]'
                         }`}
                       >
-                        {/* 좌측: 3줄(bar 3개) 드래그 핸들 + 위/아래 버튼 */}
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            onPointerDown={(e) =>
-                              handleDragHandlePointerDown(e, menu.id)
-                            }
-                            onPointerMove={handleDragHandlePointerMove}
-                            onPointerUp={handleDragHandlePointerUp}
-                            onPointerCancel={handleDragHandlePointerUp}
-                            title="누른 채로 위·아래로 움직여 메뉴 순서를 바꿉니다"
-                            className={`flex h-10 w-9 shrink-0 cursor-grab touch-none select-none flex-col items-center justify-center gap-[4px] rounded-xl border transition active:cursor-grabbing ${
-                              isDragging
-                                ? 'border-blue-400 bg-blue-100 text-blue-700'
-                                : 'border-slate-200 bg-slate-50 text-slate-500 hover:bg-slate-100 hover:text-slate-800'
-                            }`}
-                          >
-                            <span className="h-[2.5px] w-4 rounded-full bg-current" />
-                            <span className="h-[2.5px] w-4 rounded-full bg-current" />
-                            <span className="h-[2.5px] w-4 rounded-full bg-current" />
-                          </button>
+                        {/* 좌측: 깔끔한 3줄 드래그 핸들 */}
+                        <button
+                          type="button"
+                          onClick={(e) => e.stopPropagation()}
+                          onPointerDown={(e) =>
+                            handleDragHandlePointerDown(e, menu.id)
+                          }
+                          onPointerMove={handleDragHandlePointerMove}
+                          onPointerUp={handleDragHandlePointerUp}
+                          onPointerCancel={handleDragHandlePointerUp}
+                          title="길게 눌러 위·아래로 순서를 이동합니다"
+                          className={`flex h-9 w-8 shrink-0 cursor-grab touch-none select-none flex-col items-center justify-center gap-[3.5px] rounded-xl transition active:cursor-grabbing ${
+                            isDragging
+                              ? 'bg-[#3182F6] text-white'
+                              : 'bg-[#F2F4F6] text-[#8B95A1] hover:bg-[#E5E8EB] hover:text-[#4E5968]'
+                          }`}
+                        >
+                          <span className="h-[2px] w-3.5 rounded-full bg-current" />
+                          <span className="h-[2px] w-3.5 rounded-full bg-current" />
+                          <span className="h-[2px] w-3.5 rounded-full bg-current" />
+                        </button>
 
-                          <div className="flex flex-col">
-                            <button
-                              type="button"
-                              disabled={idx === 0}
-                              onClick={() => handleMoveMenuStep(menu.id, -1)}
-                              title="위로 한 칸 이동"
-                              className="rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700 disabled:opacity-25"
-                            >
-                              <ChevronUp className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={idx === filteredMenus.length - 1}
-                              onClick={() => handleMoveMenuStep(menu.id, 1)}
-                              title="아래로 한 칸 이동"
-                              className="rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700 disabled:opacity-25"
-                            >
-                              <ChevronDown className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        </div>
-
+                        {/* 중앙: 메뉴명 + 한 줄 메타 정보 (줄바꿈 방지 whitespace-nowrap) */}
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="truncate font-extrabold text-slate-900">
+                            <span className="truncate text-sm font-black text-[#191F28]">
                               {menu.name}
                             </span>
                             {menu.is_new && (
-                              <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-extrabold text-amber-800">
+                              <span className="rounded-full bg-[#E8F3FF] px-2 py-0.5 text-[10px] font-extrabold text-[#3182F6]">
                                 NEW
                               </span>
                             )}
                             {!menu.is_visible && (
-                              <span className="rounded-md bg-slate-700 px-2 py-0.5 text-[10px] font-bold text-white">
-                                개별 숨김됨
+                              <span className="rounded-md bg-[#4E5968] px-1.5 py-0.5 text-[10px] font-bold text-white">
+                                숨김
                               </span>
                             )}
                             {isCatHidden && (
-                              <span className="rounded-md bg-slate-300 px-2 py-0.5 text-[10px] font-bold text-slate-700">
-                                카테고리 숨김됨
+                              <span className="rounded-md bg-[#E5E8EB] px-1.5 py-0.5 text-[10px] font-bold text-[#4E5968]">
+                                분류숨김
                               </span>
                             )}
                           </div>
-                          <div className="mt-0.5 flex items-center gap-2 text-xs text-slate-500">
-                            <span className="font-extrabold text-amber-700">
+
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
+                            <span className="whitespace-nowrap font-extrabold text-[#3182F6]">
                               {formatCurrency(menu.price)}
                             </span>
-                            <span>•</span>
-                            <span>
+                            <span className="text-[#D1D6DB]">·</span>
+                            <span className="whitespace-nowrap font-semibold text-[#6B7684]">
                               {getCategoryLabel(categories, menu.category)}
                             </span>
-                            <span>•</span>
-                            <span>
-                              {menu.has_temp_option
-                                ? 'HOT/ICE 선택 가능'
-                                : menu.default_temp === 'NONE'
-                                  ? '온도 옵션 없음'
-                                  : `${menu.default_temp} 전용`}
-                            </span>
+                            <span className="text-[#D1D6DB]">·</span>
+                            {menu.has_temp_option ? (
+                              <span className="inline-flex items-center gap-1">
+                                <span className="rounded bg-[#E8F3FF] px-1.5 py-0.5 text-[10px] font-black text-[#3182F6]">
+                                  ICE
+                                </span>
+                                <span className="rounded bg-[#FFEEEE] px-1.5 py-0.5 text-[10px] font-black text-[#F04452]">
+                                  HOT
+                                </span>
+                              </span>
+                            ) : menu.default_temp === 'ICE' ? (
+                              <span className="whitespace-nowrap rounded bg-[#E8F3FF] px-1.5 py-0.5 text-[10px] font-black text-[#3182F6]">
+                                ICE 전용
+                              </span>
+                            ) : menu.default_temp === 'HOT' ? (
+                              <span className="whitespace-nowrap rounded bg-[#FFEEEE] px-1.5 py-0.5 text-[10px] font-black text-[#F04452]">
+                                HOT 전용
+                              </span>
+                            ) : (
+                              <span className="whitespace-nowrap text-[11px] font-medium text-[#8B95A1]">
+                                단품
+                              </span>
+                            )}
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-1.5">
-                          {/* 1. 품절 스위치 */}
+                        {/* 우측: 간결한 액션 컨트롤 (판매중/품절 토글 + 노출 아이콘 + 삭제 아이콘) */}
+                        <div
+                          className="flex shrink-0 items-center gap-1.5"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          {/* 1. 판매중 / 품절 원터치 스위치 */}
                           <button
                             type="button"
                             onClick={() =>
                               onToggleSoldOut(menu.id, !menu.is_sold_out)
                             }
-                            className={`relative inline-flex h-9 w-20 shrink-0 cursor-pointer items-center justify-center rounded-xl text-xs font-extrabold transition ${
+                            className={`inline-flex h-9 w-[74px] shrink-0 items-center justify-center rounded-xl text-xs font-extrabold transition active:scale-95 ${
                               menu.is_sold_out
-                                ? 'bg-rose-600 text-white shadow-xs hover:bg-rose-700'
-                                : 'border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                                ? 'bg-[#FFEEEE] text-[#F04452] ring-1 ring-[#F04452]/30 hover:bg-[#FFD9DC]'
+                                : 'bg-[#E8F3FF] text-[#3182F6] hover:bg-[#D4E8FF]'
                             }`}
                           >
-                            {menu.is_sold_out ? '품절해제' : '판매중'}
+                            {menu.is_sold_out ? '품절됨' : '판매중'}
                           </button>
 
-                          {/* 2. 잠깐 숨겨두기 스위치 */}
+                          {/* 2. 숨김/노출 아이콘 버튼 */}
                           <button
                             type="button"
                             onClick={() =>
@@ -871,50 +847,29 @@ export default function MenuManageModal({
                             }
                             title={
                               menu.is_visible
-                                ? '삭제하지 않고 메뉴판에서 잠깐 숨겨두기'
+                                ? '메뉴판에서 잠깐 숨기기'
                                 : '다시 메뉴판에 노출하기'
                             }
-                            className={`inline-flex h-9 items-center gap-1 rounded-xl border px-2.5 text-xs font-extrabold transition ${
+                            className={`flex h-9 w-9 items-center justify-center rounded-xl transition ${
                               menu.is_visible
-                                ? 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
-                                : 'border-slate-700 bg-slate-800 text-white hover:bg-slate-700'
+                                ? 'bg-[#F2F4F6] text-[#4E5968] hover:bg-[#E5E8EB]'
+                                : 'bg-[#4E5968] text-white'
                             }`}
                           >
                             {menu.is_visible ? (
-                              <>
-                                <Eye className="h-3.5 w-3.5" />
-                                노출
-                              </>
+                              <Eye className="h-4 w-4" />
                             ) : (
-                              <>
-                                <EyeOff className="h-3.5 w-3.5" />
-                                숨김됨
-                              </>
+                              <EyeOff className="h-4 w-4" />
                             )}
                           </button>
 
-                          {/* 3. 정보/가격 수정 */}
-                          <button
-                            type="button"
-                            onClick={() => handleStartEdit(menu)}
-                            title="메뉴 이름 및 가격 수정"
-                            className={`inline-flex h-9 items-center gap-1 rounded-xl border px-2.5 text-xs font-extrabold transition ${
-                              editingMenuId === menu.id
-                                ? 'border-amber-500 bg-amber-500 text-slate-950'
-                                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
-                            }`}
-                          >
-                            <Edit3 className="h-3.5 w-3.5" />
-                            수정
-                          </button>
-
-                          {/* 4. 영구 삭제 */}
+                          {/* 3. 삭제 아이콘 버튼 */}
                           <button
                             type="button"
                             onClick={async () => {
                               if (
                                 confirm(
-                                  `'${menu.name}' 메뉴를 완전히 삭제하시겠습니까?\n(나중에 다시 쓸 메뉴라면 삭제 대신 옆의 [노출/숨김] 버튼을 사용해보세요!)`
+                                  `'${menu.name}' 메뉴를 삭제하시겠습니까?\n(잠깐 감추려면 눈 아이콘[숨김]을 사용해보세요)`
                                 )
                               ) {
                                 await onDeleteMenu(menu.id);
@@ -922,7 +877,7 @@ export default function MenuManageModal({
                               }
                             }}
                             title="메뉴 영구 삭제"
-                            className="rounded-xl border border-slate-200 p-2 text-rose-500 hover:bg-rose-50"
+                            className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#F2F4F6] text-[#8B95A1] transition hover:bg-[#FFEEEE] hover:text-[#F04452]"
                           >
                             <Trash2 className="h-4 w-4" />
                           </button>
@@ -934,19 +889,19 @@ export default function MenuManageModal({
               </div>
             </div>
 
-            {/* 우측: 신메뉴 등록 / 기존 메뉴·가격 수정 폼 (5 cols) */}
-            <div className="flex flex-col overflow-y-auto bg-slate-50 p-6 lg:col-span-5">
+            {/* 우측: 신메뉴 등록 / 선택한 메뉴 수정 폼 (5 cols) */}
+            <div className="flex flex-col overflow-y-auto bg-[#F9FAFB] p-6 lg:col-span-5">
               <div className="mb-4 flex items-center justify-between">
-                <h3 className="flex items-center gap-2 text-base font-extrabold text-slate-900">
+                <h3 className="flex items-center gap-2 text-base font-black text-[#191F28]">
                   {editingMenuId ? (
                     <>
-                      <Edit3 className="h-5 w-5 text-amber-600" />
-                      선택한 메뉴 · 가격 수정
+                      <Edit3 className="h-5 w-5 text-[#3182F6]" />
+                      메뉴 정보 수정
                     </>
                   ) : (
                     <>
-                      <PlusCircle className="h-5 w-5 text-emerald-600" />
-                      신메뉴 추가 등록
+                      <PlusCircle className="h-5 w-5 text-[#3182F6]" />
+                      새 메뉴 추가
                     </>
                   )}
                 </h3>
@@ -954,60 +909,51 @@ export default function MenuManageModal({
                   <button
                     type="button"
                     onClick={resetMenuForm}
-                    className="rounded-lg bg-slate-200 px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-300"
+                    className="rounded-xl bg-[#E8F3FF] px-3 py-1.5 text-xs font-extrabold text-[#3182F6] hover:bg-[#D4E8FF]"
                   >
-                    + 신메뉴 추가 모드로 전환
+                    + 새 메뉴 추가로 전환
                   </button>
                 )}
               </div>
 
               <form onSubmit={handleMenuSubmit} className="space-y-4">
                 <div>
-                  <label className="block text-xs font-bold text-slate-700">
+                  <label className="block text-xs font-extrabold text-[#4E5968]">
                     메뉴명 *
                   </label>
                   <input
                     type="text"
                     required
-                    placeholder="예: 아메리카노 / 피치 우롱티"
+                    placeholder="예: 아메리카노 / 청포도 에이드"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
-                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-bold text-slate-900 focus:border-slate-900 focus:outline-none"
+                    className="mt-1.5 w-full rounded-2xl border border-[#E5E8EB] bg-white px-4 py-3 text-sm font-bold text-[#191F28] focus:border-[#3182F6] focus:outline-none"
                   />
                 </div>
 
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <div className="flex items-center justify-between">
-                      <label className="block text-xs font-bold text-slate-700">
-                        카테고리 *
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => setIsEditingCategories(true)}
-                        className="text-[11px] font-bold text-amber-700 underline hover:text-amber-900"
-                      >
-                        + 목록 편집/숨김
-                      </button>
-                    </div>
+                    <label className="block text-xs font-extrabold text-[#4E5968]">
+                      카테고리 *
+                    </label>
                     <select
                       value={category}
                       onChange={(e) =>
                         setCategory(e.target.value as MenuCategory)
                       }
-                      className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:outline-none"
+                      className="mt-1.5 w-full rounded-2xl border border-[#E5E8EB] bg-white px-3.5 py-3 text-sm font-bold text-[#191F28] focus:border-[#3182F6] focus:outline-none"
                     >
                       {categories.map((cat) => (
                         <option key={cat.id} value={cat.id}>
                           {cat.name}{' '}
-                          {cat.is_visible === false ? '(현재 숨김상태)' : ''}
+                          {cat.is_visible === false ? '(숨김)' : ''}
                         </option>
                       ))}
                     </select>
                   </div>
 
                   <div>
-                    <label className="block text-xs font-bold text-slate-700">
+                    <label className="block text-xs font-extrabold text-[#4E5968]">
                       판매 가격 (원) *
                     </label>
                     <input
@@ -1017,106 +963,224 @@ export default function MenuManageModal({
                       required
                       value={price}
                       onChange={(e) => setPrice(e.target.value)}
-                      className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-extrabold text-slate-900 focus:border-slate-900 focus:outline-none"
+                      className="mt-1.5 w-full rounded-2xl border border-[#E5E8EB] bg-white px-4 py-3 text-sm font-black text-[#191F28] focus:border-[#3182F6] focus:outline-none"
                     />
                   </div>
                 </div>
 
-                <div className="flex flex-wrap gap-1.5">
+                <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
                   {[1500, 2000, 2500, 3000, 3500, 4000].map((preset) => (
                     <button
                       key={preset}
                       type="button"
                       onClick={() => setPrice(String(preset))}
-                      className={`rounded-lg border px-2.5 py-1 text-xs font-bold transition ${
+                      className={`rounded-xl py-2 text-xs font-extrabold transition ${
                         price === String(preset)
-                          ? 'border-amber-500 bg-amber-100 text-amber-900'
-                          : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+                          ? 'bg-[#3182F6] text-white shadow-2xs'
+                          : 'bg-white text-[#4E5968] ring-1 ring-[#E5E8EB] hover:bg-[#F2F4F6]'
                       }`}
                     >
-                      {formatCurrency(preset)}
+                      {preset.toLocaleString()}
                     </button>
                   ))}
                 </div>
 
-                <div className="rounded-xl border border-slate-200 bg-white p-4">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-slate-800">
-                      HOT / ICE 양쪽 선택 가능 여부
-                    </span>
-                    <input
-                      type="checkbox"
-                      checked={hasTempOption}
-                      onChange={(e) => {
-                        const checked = e.target.checked;
-                        setHasTempOption(checked);
-                        if (checked && defaultTemp === 'NONE') {
-                          setDefaultTemp('ICE');
-                        }
-                      }}
-                      className="h-4 w-4 accent-slate-900"
-                    />
-                  </div>
+                <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs">
+                  {(() => {
+                    const isIceSelected =
+                      hasTempOption || defaultTemp === 'ICE';
+                    const isHotSelected =
+                      hasTempOption || defaultTemp === 'HOT';
+                    const isNoneSelected =
+                      !hasTempOption && defaultTemp === 'NONE';
 
-                  <div className="mt-3">
-                    <label className="block text-[11px] font-semibold text-slate-500">
-                      {hasTempOption
-                        ? '기본 선택 온도'
-                        : '단일 온도 설정 (아이스 전용 / 핫 전용 / 디저트)'}
-                    </label>
-                    <div className="mt-1.5 grid grid-cols-3 gap-2">
-                      {(['ICE', 'HOT', 'NONE'] as const).map((temp) => {
-                        const disabled = hasTempOption && temp === 'NONE';
-                        return (
-                          <button
-                            key={temp}
-                            type="button"
-                            disabled={disabled}
-                            onClick={() => setDefaultTemp(temp)}
-                            className={`rounded-lg py-2 text-xs font-bold transition ${
-                              defaultTemp === temp
-                                ? 'bg-slate-900 text-white'
-                                : 'border border-slate-200 bg-slate-50 text-slate-600'
-                            } ${disabled ? 'cursor-not-allowed opacity-30' : ''}`}
+                    const badgeStyle = hasTempOption
+                      ? 'bg-gradient-to-r from-[#E8F3FF] to-[#FFEEEE] text-[#191F28] border border-slate-200'
+                      : isIceSelected
+                        ? 'bg-[#E8F3FF] text-[#3182F6]'
+                        : isHotSelected
+                          ? 'bg-[#FFEEEE] text-[#F04452]'
+                          : 'bg-slate-100 text-slate-600';
+
+                    const badgeText = hasTempOption
+                      ? '❄️ ICE + 🔥 HOT 모두 판매'
+                      : isIceSelected
+                        ? '❄️ ICE 전용 메뉴'
+                        : isHotSelected
+                          ? '🔥 HOT 전용 메뉴'
+                          : '옵션 없음 (단일 메뉴)';
+
+                    return (
+                      <>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-extrabold text-slate-800">
+                            온도 옵션 선택
+                          </span>
+                          <span
+                            className={`rounded-full px-2.5 py-0.5 text-[11px] font-extrabold ${badgeStyle}`}
                           >
-                            {temp === 'NONE' ? '옵션없음' : temp}
+                            {badgeText}
+                          </span>
+                        </div>
+
+                        <p className="mt-1 text-[11px] font-medium text-slate-500">
+                          판매할 온도를 눌러 켜주세요. <strong>ICE와 HOT을 둘 다 켜두면</strong> 손님이 온도를 고를 수 있습니다.
+                        </p>
+
+                        <div className="mt-3 grid grid-cols-3 gap-2">
+                          {/* 1. ICE 버튼 (시원한 블루 테마 토글) */}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isIceSelected && isHotSelected) {
+                                setHasTempOption(false);
+                                setDefaultTemp('HOT');
+                              } else if (isIceSelected && !isHotSelected) {
+                                setHasTempOption(false);
+                                setDefaultTemp('NONE');
+                              } else if (!isIceSelected && isHotSelected) {
+                                setHasTempOption(true);
+                                setDefaultTemp('ICE');
+                              } else {
+                                setHasTempOption(false);
+                                setDefaultTemp('ICE');
+                              }
+                            }}
+                            className={`relative flex flex-col items-center justify-center gap-1 rounded-xl border-2 py-3 text-xs font-black transition active:scale-95 ${
+                              isIceSelected
+                                ? 'border-[#3182F6] bg-[#E8F3FF] text-[#1B64DA] shadow-[0_4px_12px_rgba(49,130,246,0.18)]'
+                                : 'border-slate-200 bg-slate-50/70 text-slate-400 hover:border-slate-300 hover:bg-slate-100 hover:text-slate-600'
+                            }`}
+                          >
+                            <span
+                              className={`absolute top-1.5 right-1.5 flex h-4 w-4 items-center justify-center rounded-full text-[10px] transition ${
+                                isIceSelected
+                                  ? 'bg-[#3182F6] text-white'
+                                  : 'border border-slate-300 bg-white text-transparent'
+                              }`}
+                            >
+                              ✓
+                            </span>
+                            <Snowflake
+                              className={`h-4 w-4 ${
+                                isIceSelected
+                                  ? 'text-[#3182F6]'
+                                  : 'text-slate-400'
+                              }`}
+                            />
+                            <span>시원한 ICE</span>
                           </button>
-                        );
-                      })}
-                    </div>
-                  </div>
+
+                          {/* 2. HOT 버튼 (따뜻한 레드 테마 토글) */}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isHotSelected && isIceSelected) {
+                                setHasTempOption(false);
+                                setDefaultTemp('ICE');
+                              } else if (isHotSelected && !isIceSelected) {
+                                setHasTempOption(false);
+                                setDefaultTemp('NONE');
+                              } else if (!isHotSelected && isIceSelected) {
+                                setHasTempOption(true);
+                                setDefaultTemp('ICE');
+                              } else {
+                                setHasTempOption(false);
+                                setDefaultTemp('HOT');
+                              }
+                            }}
+                            className={`relative flex flex-col items-center justify-center gap-1 rounded-xl border-2 py-3 text-xs font-black transition active:scale-95 ${
+                              isHotSelected
+                                ? 'border-[#F04452] bg-[#FFEEEE] text-[#D92D3A] shadow-[0_4px_12px_rgba(240,68,82,0.18)]'
+                                : 'border-slate-200 bg-slate-50/70 text-slate-400 hover:border-slate-300 hover:bg-slate-100 hover:text-slate-600'
+                            }`}
+                          >
+                            <span
+                              className={`absolute top-1.5 right-1.5 flex h-4 w-4 items-center justify-center rounded-full text-[10px] transition ${
+                                isHotSelected
+                                  ? 'bg-[#F04452] text-white'
+                                  : 'border border-slate-300 bg-white text-transparent'
+                              }`}
+                            >
+                              ✓
+                            </span>
+                            <Flame
+                              className={`h-4 w-4 ${
+                                isHotSelected
+                                  ? 'text-[#F04452]'
+                                  : 'text-slate-400'
+                              }`}
+                            />
+                            <span>따뜻한 HOT</span>
+                          </button>
+
+                          {/* 3. 옵션없음 버튼 (디저트/병음료 등) */}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setHasTempOption(false);
+                              setDefaultTemp('NONE');
+                            }}
+                            className={`relative flex flex-col items-center justify-center gap-1 rounded-xl border-2 py-3 text-xs font-black transition active:scale-95 ${
+                              isNoneSelected
+                                ? 'border-slate-800 bg-slate-800 text-white shadow-xs'
+                                : 'border-slate-200 bg-slate-50/70 text-slate-400 hover:border-slate-300 hover:bg-slate-100 hover:text-slate-600'
+                            }`}
+                          >
+                            <span
+                              className={`absolute top-1.5 right-1.5 flex h-4 w-4 items-center justify-center rounded-full text-[10px] transition ${
+                                isNoneSelected
+                                  ? 'bg-white text-slate-900'
+                                  : 'border border-slate-300 bg-white text-transparent'
+                              }`}
+                            >
+                              ✓
+                            </span>
+                            <Coffee
+                              className={`h-4 w-4 ${
+                                isNoneSelected
+                                  ? 'text-white'
+                                  : 'text-slate-400'
+                              }`}
+                            />
+                            <span>옵션 없음</span>
+                          </button>
+                        </div>
+                      </>
+                    );
+                  })()}
                 </div>
 
                 <div className="grid grid-cols-2 gap-3">
                   <button
                     type="button"
                     onClick={() => setIsNew(!isNew)}
-                    className={`flex items-center justify-center gap-1.5 rounded-xl border p-3 text-xs font-bold transition ${
+                    className={`flex items-center justify-center gap-1.5 rounded-2xl border-2 py-3 text-xs font-extrabold transition ${
                       isNew
-                        ? 'border-amber-500 bg-amber-50 text-amber-900'
-                        : 'border-slate-200 bg-white text-slate-500'
+                        ? 'border-[#3182F6] bg-[#E8F3FF] text-[#3182F6]'
+                        : 'border-[#E5E8EB] bg-white text-[#8B95A1]'
                     }`}
                   >
                     <Sparkles className="h-4 w-4" />
-                    NEW 뱃지 {isNew ? 'ON' : 'OFF'}
+                    NEW 배지 {isNew ? 'ON' : 'OFF'}
                   </button>
 
                   <button
                     type="button"
                     onClick={() => setIsVisible(!isVisible)}
-                    className={`flex items-center justify-center gap-1.5 rounded-xl border p-3 text-xs font-bold transition ${
+                    className={`flex items-center justify-center gap-1.5 rounded-2xl border-2 py-3 text-xs font-extrabold transition ${
                       isVisible
-                        ? 'border-emerald-500 bg-emerald-50 text-emerald-900'
-                        : 'border-slate-700 bg-slate-800 text-white'
+                        ? 'border-[#3182F6] bg-[#E8F3FF] text-[#3182F6]'
+                        : 'border-[#4E5968] bg-[#4E5968] text-white'
                     }`}
                   >
                     {isVisible ? (
                       <>
-                        <Eye className="h-4 w-4" /> 화면 노출 ON
+                        <Eye className="h-4 w-4" /> 메뉴판 노출 ON
                       </>
                     ) : (
                       <>
-                        <EyeOff className="h-4 w-4" /> 잠깐 숨겨두기
+                        <EyeOff className="h-4 w-4" /> 메뉴판 숨김됨
                       </>
                     )}
                   </button>
@@ -1125,13 +1189,13 @@ export default function MenuManageModal({
                 <button
                   type="submit"
                   disabled={submittingMenu}
-                  className="w-full rounded-xl bg-slate-900 py-3.5 text-sm font-extrabold text-white shadow-md transition hover:bg-slate-800 disabled:bg-slate-400"
+                  className="w-full rounded-2xl bg-[#3182F6] py-4 text-sm font-black text-white shadow-[0_8px_20px_rgba(49,130,246,0.25)] transition hover:bg-[#1B64DA] disabled:bg-[#D1D6DB]"
                 >
                   {submittingMenu
                     ? '저장 중...'
                     : editingMenuId
-                      ? '메뉴 · 가격 수정사항 저장하기'
-                      : '신메뉴 등록하기'}
+                      ? '메뉴 수정사항 저장하기'
+                      : '새 메뉴 등록하기'}
                 </button>
               </form>
             </div>
@@ -1139,84 +1203,25 @@ export default function MenuManageModal({
         ) : (
           /* ==================================================================
               탭 2: 카페 기본정보 · 입금계좌 · 운영일시중지/결제숨김 · 정산 PIN 설정
+              (POS와 통일된 깔끔한 토스 화이트 & 블루 단일 컬럼 카드 레이아웃)
           ================================================================== */
-          <div className="grid flex-1 grid-cols-1 overflow-y-auto lg:grid-cols-12">
+          <div className="flex-1 overflow-y-auto p-6">
             <form
               onSubmit={handleSettingsSubmit}
-              className="space-y-4 border-b border-slate-200 p-6 lg:col-span-7 lg:border-r lg:border-b-0"
+              className="mx-auto max-w-2xl space-y-4"
             >
-              <div>
-                <h3 className="text-lg font-black text-slate-900">
-                  카페 기본정보 · 계좌 · 일시중지 · 정산 PIN 설정
-                </h3>
-                <p className="mt-0.5 text-xs text-slate-500">
-                  여기서 수정하고 저장하면 손님 스마트폰(/order)과 POS(/pos), 일일 정산(/admin) 화면에 즉시 반영됩니다.
-                </p>
-              </div>
-
               {settingsSavedMsg && (
-                <div className="flex items-center gap-2 rounded-2xl bg-emerald-600 px-4 py-3 text-sm font-extrabold text-white shadow-md">
+                <div className="flex items-center gap-2 rounded-2xl bg-[#3182F6] px-4 py-3 text-sm font-extrabold text-white shadow-md">
                   <Check className="h-5 w-5" />
                   설정이 저장되어 모든 화면에 실시간으로 반영되었습니다!
                 </div>
               )}
 
-              {/* 1. 모바일 QR 주문 잠깐 닫아두기 (예배 시간 / 브레이크 타임) */}
-              <div
-                className={`rounded-2xl border-2 p-4 transition ${
-                  isQrOrderEnabled
-                    ? 'border-emerald-200 bg-emerald-50/40'
-                    : 'border-amber-400 bg-amber-50'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <span className="flex items-center gap-1.5 text-xs font-extrabold text-slate-900">
-                      {isQrOrderEnabled ? (
-                        <PlayCircle className="h-4 w-4 text-emerald-600" />
-                      ) : (
-                        <PauseCircle className="h-4 w-4 text-amber-600" />
-                      )}
-                      손님 모바일 QR 주문 접수 상태 (예배시간/준비중 일시숨김)
-                    </span>
-                    <p className="mt-0.5 text-[11px] text-slate-600">
-                      예배 시작 전이나 재료 준비 중일 때 잠시 QR 주문을 막아둘 수 있습니다.
-                    </p>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => setIsQrOrderEnabled(!isQrOrderEnabled)}
-                    className={`shrink-0 rounded-xl px-3.5 py-2 text-xs font-black shadow-2xs transition ${
-                      isQrOrderEnabled
-                        ? 'bg-emerald-600 text-white hover:bg-emerald-700'
-                        : 'bg-amber-500 text-slate-950 hover:bg-amber-400'
-                    }`}
-                  >
-                    {isQrOrderEnabled ? '현재: 주문 열림' : '현재: 일시중지됨'}
-                  </button>
-                </div>
-
-                {!isQrOrderEnabled && (
-                  <div className="mt-3">
-                    <span className="block text-[11px] font-bold text-amber-900">
-                      일시중지 시 손님 화면에 보여줄 안내 문구
-                    </span>
-                    <input
-                      type="text"
-                      value={qrPauseMessage}
-                      onChange={(e) => setQrPauseMessage(e.target.value)}
-                      className="mt-1 w-full rounded-xl border border-amber-300 bg-white px-3 py-2 text-xs font-bold text-slate-900 focus:border-slate-900 focus:outline-none"
-                    />
-                  </div>
-                )}
-              </div>
-
-              {/* 2. 선교카페 이름 */}
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-                <label className="flex items-center gap-1.5 text-xs font-extrabold text-slate-700">
-                  <Coffee className="h-4 w-4 text-amber-600" />
-                  선교카페 이름 (손님 주문 화면 & POS 상단 표시)
+              {/* 1. 선교카페 이름 */}
+              <div className="rounded-3xl bg-white p-5 shadow-2xs">
+                <label className="flex items-center gap-2 text-xs font-extrabold text-[#4E5968]">
+                  <Coffee className="h-4 w-4 text-[#3182F6]" />
+                  선교카페 이름
                 </label>
                 <input
                   type="text"
@@ -1224,115 +1229,80 @@ export default function MenuManageModal({
                   placeholder="예: 첨단겨자씨교회 선교카페"
                   value={cafeName}
                   onChange={(e) => setCafeName(e.target.value)}
-                  className="mt-2 w-full rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-black text-slate-900 focus:border-slate-900 focus:outline-none"
+                  className="mt-2 w-full rounded-2xl border border-[#E5E8EB] bg-[#F9FAFB] px-4 py-3 text-sm font-black text-[#191F28] focus:border-[#3182F6] focus:bg-white focus:outline-none"
                 />
               </div>
 
-              {/* 3. 입금 계좌 정보 & 결제수단 노출 설정 */}
-              <div className="space-y-3 rounded-2xl border border-blue-200 bg-blue-50/40 p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label className="flex items-center gap-1.5 text-xs font-extrabold text-blue-900">
-                    <CreditCard className="h-4 w-4 text-blue-600" />
-                    계좌이체 안내 및 결제수단 노출 설정
-                  </label>
+              {/* 2. 입금 계좌 정보 */}
+              <div className="space-y-3 rounded-3xl bg-white p-5 shadow-2xs">
+                <label className="flex items-center gap-2 text-xs font-extrabold text-[#4E5968]">
+                  <CreditCard className="h-4 w-4 text-[#3182F6]" />
+                  입금 계좌 정보
+                </label>
 
-                  {/* 결제수단 일시 숨기기 토글 */}
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setAllowTransfer(!allowTransfer)}
-                      className={`rounded-lg px-2.5 py-1 text-[11px] font-extrabold transition ${
-                        allowTransfer
-                          ? 'bg-blue-600 text-white'
-                          : 'border border-slate-300 bg-white text-slate-400 line-through'
-                      }`}
-                    >
-                      계좌이체 {allowTransfer ? 'ON' : '숨김'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setAllowCash(!allowCash)}
-                      className={`rounded-lg px-2.5 py-1 text-[11px] font-extrabold transition ${
-                        allowCash
-                          ? 'bg-emerald-600 text-white'
-                          : 'border border-slate-300 bg-white text-slate-400 line-through'
-                      }`}
-                    >
-                      현금결제 {allowCash ? 'ON' : '숨김'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setAllowCoupon(!allowCoupon)}
-                      className={`rounded-lg px-2.5 py-1 text-[11px] font-extrabold transition ${
-                        allowCoupon
-                          ? 'bg-purple-600 text-white'
-                          : 'border border-slate-300 bg-white text-slate-400 line-through'
-                      }`}
-                    >
-                      쿠폰사용 {allowCoupon ? 'ON' : '숨김'}
-                    </button>
+                <div className="flex items-center justify-between rounded-2xl border border-[#E5E8EB] bg-[#F9FAFB] px-4 py-3.5">
+                  <div>
+                    <span className="text-xs font-extrabold text-[#4E5968]">
+                      {LOCKED_BANK_ACCOUNT.bankName} · {LOCKED_BANK_ACCOUNT.accountHolder}
+                    </span>
+                    <p className="mt-1 font-mono text-lg font-black tracking-wider text-[#191F28]">
+                      {LOCKED_BANK_ACCOUNT.accountNumber}
+                    </p>
                   </div>
                 </div>
+              </div>
 
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {/* 3. 모바일 QR 주문 마감 시 안내 문구 */}
+              <div className="rounded-3xl bg-white p-5 shadow-2xs">
+                <div className="flex items-center justify-between gap-3">
                   <div>
-                    <span className="block text-[11px] font-bold text-slate-600">
-                      은행명 *
+                    <span className="flex items-center gap-1.5 text-xs font-extrabold text-[#4E5968]">
+                      {isQrOrderEnabled ? (
+                        <PlayCircle className="h-4 w-4 text-[#3182F6]" />
+                      ) : (
+                        <PauseCircle className="h-4 w-4 text-[#F04452]" />
+                      )}
+                      모바일 QR 주문 접수 상태
                     </span>
-                    <input
-                      type="text"
-                      required
-                      placeholder="예: 카카오뱅크 / 농협 / 국민은행"
-                      value={bankName}
-                      onChange={(e) => setBankName(e.target.value)}
-                      className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-bold text-slate-900 focus:border-blue-600 focus:outline-none"
-                    />
+                    <p className="mt-0.5 text-[11px] font-medium text-[#8B95A1]">
+                      POS 상단의 [주문접수] 스위치와 연동됩니다. 마감 시 표시할 안내 문구를 수정할 수 있어요.
+                    </p>
                   </div>
 
-                  <div>
-                    <span className="block text-[11px] font-bold text-slate-600">
-                      예금주명 *
-                    </span>
-                    <input
-                      type="text"
-                      required
-                      placeholder="예: 첨단겨자씨교회 선교카페(홍길동)"
-                      value={accountHolder}
-                      onChange={(e) => setAccountHolder(e.target.value)}
-                      className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-bold text-slate-900 focus:border-blue-600 focus:outline-none"
-                    />
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsQrOrderEnabled(!isQrOrderEnabled)}
+                    className={`shrink-0 rounded-xl px-3.5 py-2 text-xs font-extrabold transition ${
+                      isQrOrderEnabled
+                        ? 'bg-[#E8F3FF] text-[#3182F6]'
+                        : 'bg-[#FFEEEE] text-[#F04452]'
+                    }`}
+                  >
+                    {isQrOrderEnabled ? '주문 열림' : '주문 마감됨'}
+                  </button>
                 </div>
 
-                <div>
-                  <span className="block text-[11px] font-bold text-slate-600">
-                    계좌번호 *
-                  </span>
+                <div className="mt-3">
                   <input
                     type="text"
-                    required
-                    placeholder="예: 3333-01-2345678"
-                    value={accountNumber}
-                    onChange={(e) => setAccountNumber(e.target.value)}
-                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-4 py-2.5 font-mono text-base font-black tracking-wider text-slate-900 focus:border-blue-600 focus:outline-none"
+                    value={qrPauseMessage}
+                    onChange={(e) => setQrPauseMessage(e.target.value)}
+                    placeholder="주문 마감 시 손님 화면에 보여줄 안내 문구"
+                    className="w-full rounded-2xl border border-[#E5E8EB] bg-[#F9FAFB] px-3.5 py-2.5 text-xs font-bold text-[#191F28] focus:border-[#3182F6] focus:bg-white focus:outline-none"
                   />
                 </div>
               </div>
 
-              {/* 4. 일일 정산 화면 4자리 PIN 번호 (현재 비밀번호 검증 후 변경) */}
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
+              {/* 4. POS 및 정산 화면 4자리 PIN 번호 변경 */}
+              <div className="rounded-3xl bg-white p-5 shadow-2xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <label className="flex items-center gap-1.5 text-xs font-extrabold text-slate-800">
-                      <Lock className="h-4 w-4 text-emerald-600" />
-                      일일 정산 화면(/admin) 잠금 비밀번호 관리
+                    <label className="flex items-center gap-1.5 text-xs font-extrabold text-[#4E5968]">
+                      <Lock className="h-4 w-4 text-[#3182F6]" />
+                      관리자 4자리 PIN 번호 변경
                     </label>
-                    <p className="mt-0.5 text-[11px] text-slate-500">
-                      현재 비밀번호:{' '}
-                      <span className="font-mono font-black tracking-widest text-slate-700">
-                        ••••
-                      </span>{' '}
-                      (보안 마스킹됨 · 변경 시 현재 비밀번호 확인 필요)
+                    <p className="mt-0.5 text-[11px] font-medium text-[#8B95A1]">
+                      POS 잠금 해제 및 정산 화면(/admin) 접속에 사용되는 4자리 숫자입니다.
                     </p>
                   </div>
 
@@ -1347,33 +1317,33 @@ export default function MenuManageModal({
                     }}
                     className={`rounded-xl px-3.5 py-2 text-xs font-extrabold transition ${
                       isPinChangeOpen
-                        ? 'bg-slate-200 text-slate-700 hover:bg-slate-300'
-                        : 'border border-slate-300 bg-white text-slate-800 shadow-2xs hover:bg-slate-100'
+                        ? 'bg-[#F2F4F6] text-[#4E5968]'
+                        : 'bg-[#E8F3FF] text-[#3182F6] hover:bg-[#D4E8FF]'
                     }`}
                   >
-                    {isPinChangeOpen ? '변경 취소' : '비밀번호 변경하기'}
+                    {isPinChangeOpen ? '닫기' : 'PIN 변경하기'}
                   </button>
                 </div>
 
                 {pinChangeSuccess && (
-                  <div className="mt-3 flex items-center gap-1.5 rounded-xl bg-emerald-100 px-3.5 py-2.5 text-xs font-extrabold text-emerald-800">
+                  <div className="mt-3 flex items-center gap-1.5 rounded-xl bg-[#E8FAF0] px-3.5 py-2.5 text-xs font-extrabold text-[#00A859]">
                     <Check className="h-4 w-4" />
-                    새 4자리 비밀번호로 안전하게 변경되었습니다!
+                    새 4자리 비밀번호로 변경되었습니다!
                   </div>
                 )}
 
                 {isPinChangeOpen && (
-                  <div className="mt-3.5 space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-2xs">
+                  <div className="mt-3.5 space-y-3 rounded-2xl bg-[#F9FAFB] p-4">
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                       <div>
-                        <span className="block text-[11px] font-extrabold text-slate-600">
-                          1. 현재 비밀번호 (4자리)
+                        <span className="block text-[11px] font-extrabold text-[#4E5968]">
+                          1. 현재 PIN
                         </span>
                         <input
                           type="password"
                           inputMode="numeric"
                           maxLength={4}
-                          placeholder="현재 PIN"
+                          placeholder="••••"
                           value={currentPinInput}
                           onChange={(e) => {
                             setPinChangeError(null);
@@ -1381,19 +1351,19 @@ export default function MenuManageModal({
                               e.target.value.replace(/\D/g, '').slice(0, 4)
                             );
                           }}
-                          className="mt-1 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2.5 text-center font-mono text-base font-black tracking-[0.4em] text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
+                          className="mt-1 w-full rounded-xl border border-[#E5E8EB] bg-white px-3 py-2 text-center font-mono text-base font-black tracking-[0.4em] text-[#191F28] focus:border-[#3182F6] focus:outline-none"
                         />
                       </div>
 
                       <div>
-                        <span className="block text-[11px] font-extrabold text-slate-600">
-                          2. 새 비밀번호 (4자리)
+                        <span className="block text-[11px] font-extrabold text-[#4E5968]">
+                          2. 새 PIN (4자리)
                         </span>
                         <input
                           type="password"
                           inputMode="numeric"
                           maxLength={4}
-                          placeholder="새 PIN"
+                          placeholder="••••"
                           value={newPinInput}
                           onChange={(e) => {
                             setPinChangeError(null);
@@ -1401,19 +1371,19 @@ export default function MenuManageModal({
                               e.target.value.replace(/\D/g, '').slice(0, 4)
                             );
                           }}
-                          className="mt-1 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2.5 text-center font-mono text-base font-black tracking-[0.4em] text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
+                          className="mt-1 w-full rounded-xl border border-[#E5E8EB] bg-white px-3 py-2 text-center font-mono text-base font-black tracking-[0.4em] text-[#191F28] focus:border-[#3182F6] focus:outline-none"
                         />
                       </div>
 
                       <div>
-                        <span className="block text-[11px] font-extrabold text-slate-600">
-                          3. 새 비밀번호 재확인
+                        <span className="block text-[11px] font-extrabold text-[#4E5968]">
+                          3. 새 PIN 확인
                         </span>
                         <input
                           type="password"
                           inputMode="numeric"
                           maxLength={4}
-                          placeholder="새 PIN 확인"
+                          placeholder="••••"
                           value={confirmNewPinInput}
                           onChange={(e) => {
                             setPinChangeError(null);
@@ -1421,14 +1391,14 @@ export default function MenuManageModal({
                               e.target.value.replace(/\D/g, '').slice(0, 4)
                             );
                           }}
-                          className="mt-1 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2.5 text-center font-mono text-base font-black tracking-[0.4em] text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
+                          className="mt-1 w-full rounded-xl border border-[#E5E8EB] bg-white px-3 py-2 text-center font-mono text-base font-black tracking-[0.4em] text-[#191F28] focus:border-[#3182F6] focus:outline-none"
                         />
                       </div>
                     </div>
 
                     {pinChangeError && (
-                      <p className="text-xs font-extrabold text-rose-600">
-                        ⚠️ {pinChangeError}
+                      <p className="text-xs font-extrabold text-[#F04452]">
+                        {pinChangeError}
                       </p>
                     )}
 
@@ -1442,9 +1412,9 @@ export default function MenuManageModal({
                           confirmNewPinInput.length !== 4
                         }
                         onClick={handlePinChangeSubmit}
-                        className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-black text-white shadow-xs transition hover:bg-emerald-700 disabled:bg-slate-300"
+                        className="rounded-xl bg-[#3182F6] px-4 py-2 text-xs font-black text-white shadow-xs transition hover:bg-[#1B64DA] disabled:bg-[#D1D6DB]"
                       >
-                        {savingPin ? '변경 중...' : '새 비밀번호로 변경 확정'}
+                        {savingPin ? '변경 중...' : 'PIN 변경 확정'}
                       </button>
                     </div>
                   </div>
@@ -1454,95 +1424,12 @@ export default function MenuManageModal({
               <button
                 type="submit"
                 disabled={savingSettings}
-                className="flex w-full items-center justify-center gap-2 rounded-2xl bg-slate-900 py-4 text-base font-black text-white shadow-lg transition hover:bg-slate-800 disabled:bg-slate-400"
+                className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#3182F6] py-4 text-base font-black text-white shadow-[0_10px_24px_rgba(49,130,246,0.25)] transition hover:bg-[#1B64DA] disabled:bg-[#D1D6DB]"
               >
-                <Save className="h-5 w-5 text-amber-400" />
-                {savingSettings
-                  ? '설정 저장 중...'
-                  : '카페 기본정보 · 계좌 · 운영설정 저장하기'}
+                <Save className="h-5 w-5" />
+                {savingSettings ? '설정 저장 중...' : '카페 설정 저장하기'}
               </button>
             </form>
-
-            {/* 우측: 손님 스마트폰 화면 실시간 미리보기 (5 cols) */}
-            <div className="flex flex-col justify-between bg-slate-100 p-6 lg:col-span-5">
-              <div>
-                <span className="inline-block rounded-full bg-slate-900 px-3 py-1 text-xs font-bold text-amber-400">
-                  손님 스마트폰(/order) 실시간 미리보기
-                </span>
-                <p className="mt-1.5 text-xs text-slate-500">
-                  왼쪽에서 입력한 내용이 손님 휴대폰에 아래와 같이 표시됩니다.
-                </p>
-
-                <div className="mt-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
-                  <div className="flex items-center gap-2.5">
-                    <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-600 text-white">
-                      <Coffee className="h-5 w-5" />
-                    </div>
-                    <div>
-                      <p className="text-sm font-black text-slate-900">
-                        {cafeName || '선교카페 이름'} 모바일 주문
-                      </p>
-                      <p className="text-[11px] text-slate-500">
-                        {isQrOrderEnabled
-                          ? '주문 즉시 제조 현황이 스마트폰으로 실시간 알림됩니다'
-                          : '⚠️ 현재 모바일 QR 주문 일시중지 상태'}
-                      </p>
-                    </div>
-                  </div>
-                </div>
-
-                {!isQrOrderEnabled && (
-                  <div className="mt-3 rounded-2xl border border-amber-400 bg-amber-50 p-3.5 text-xs font-bold text-amber-900">
-                    ⏸️ {qrPauseMessage}
-                  </div>
-                )}
-
-                <div className="mt-4 rounded-3xl border-2 border-blue-200 bg-blue-50/80 p-5 shadow-xs">
-                  <div className="flex items-center justify-between">
-                    <span className="rounded-md bg-blue-600 px-2.5 py-1 text-xs font-extrabold text-white">
-                      입금 계좌 안내
-                    </span>
-                    <span className="text-xs font-bold text-blue-900">
-                      예금주: {accountHolder || '예금주명'}
-                    </span>
-                  </div>
-
-                  <div className="mt-3">
-                    <p className="text-sm font-bold text-slate-700">
-                      {bankName || '은행명'}
-                    </p>
-                    <p className="mt-0.5 font-mono text-xl font-black tracking-wider text-slate-900">
-                      {accountNumber || '0000-00-0000000'}
-                    </p>
-                  </div>
-
-                  <div className="mt-3 rounded-xl bg-blue-600 py-3 text-center text-xs font-extrabold text-white">
-                    계좌번호 원클릭 복사하기 (복사 텍스트: {bankName}{' '}
-                    {accountNumber})
-                  </div>
-                </div>
-              </div>
-
-              <div className="mt-6 rounded-2xl border border-slate-200 bg-white p-4 text-xs text-slate-600">
-                <p className="font-extrabold text-slate-900">
-                  💡 삭제 대신 '숨겨두기'를 활용할 수 있는 4가지!
-                </p>
-                <ul className="mt-1.5 space-y-1 text-[11px] leading-relaxed">
-                  <li>
-                    1. <strong>카테고리 숨김</strong>: 여름/겨울 시즌 탭이나 디저트 탭을 통째로 숨겼다가 다시 켜기
-                  </li>
-                  <li>
-                    2. <strong>개별 메뉴 숨김</strong>: 당분간 안 파는 메뉴를 지우지 않고 메뉴판에서만 감추기
-                  </li>
-                  <li>
-                    3. <strong>QR 주문 일시중지</strong>: 예배 시간·재료 준비 중 모바일 주문만 잠깐 멈추기
-                  </li>
-                  <li>
-                    4. <strong>결제수단 숨김</strong>: 잔돈이 없는 날 '현금결제'를 잠깐 숨기고 계좌이체만 받기
-                  </li>
-                </ul>
-              </div>
-            </div>
           </div>
         )}
       </div>

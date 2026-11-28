@@ -1,12 +1,29 @@
 import { CafeSettings, CategoryItem, MenuItem } from '@/types/cafe';
 
+// 보안 고정 계좌 상수: 웹 UI나 DB(Supabase)가 변조/해킹되더라도 손님에게 노출되는 입금 계좌는 절대 바뀌지 않도록 코드 레벨에서 잠금
+export const LOCKED_BANK_ACCOUNT = {
+  bankName: '하나은행',
+  accountNumber: '724-910029-89904',
+  accountHolder: '첨단겨자씨교회',
+} as const;
+
 export const CAFE_CONFIG = {
   cafeName: '첨단겨자씨교회 선교카페',
-  bankName: process.env.NEXT_PUBLIC_CAFE_BANK_NAME || '카카오뱅크',
-  accountNumber: process.env.NEXT_PUBLIC_CAFE_ACCOUNT_NUMBER || '3333-01-2345678',
-  accountHolder: process.env.NEXT_PUBLIC_CAFE_ACCOUNT_HOLDER || '첨단겨자씨교회 선교카페',
+  bankName: LOCKED_BANK_ACCOUNT.bankName,
+  accountNumber: LOCKED_BANK_ACCOUNT.accountNumber,
+  accountHolder: LOCKED_BANK_ACCOUNT.accountHolder,
   adminPin: process.env.NEXT_PUBLIC_ADMIN_PIN || '1234',
+  masterPin: '0824',
 };
+
+export function isValidAdminOrMasterPin(
+  inputPin: string,
+  currentAdminPin: string
+): boolean {
+  return (
+    inputPin === currentAdminPin || inputPin === CAFE_CONFIG.masterPin
+  );
+}
 
 export const DEFAULT_CATEGORIES: CategoryItem[] = [
   { id: 'coffee', name: '커피 (Coffee)', is_visible: true },
