@@ -457,6 +457,33 @@ export async function deleteMenu(menuId: string): Promise<void> {
   saveLocalMenus(menus);
 }
 
+export async function reorderMenus(orderedMenuIds: string[]): Promise<void> {
+  if (isSupabaseConfigured && supabase) {
+    await Promise.all(
+      orderedMenuIds.map((id, idx) =>
+        supabase!
+          .from('menus')
+          .update({
+            sort_order: (idx + 1) * 10,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', id)
+      )
+    );
+  }
+
+  const orderMap = new Map(
+    orderedMenuIds.map((id, idx) => [id, (idx + 1) * 10])
+  );
+  const localMenus = getLocalMenus();
+  const updated = localMenus
+    .map((m) =>
+      orderMap.has(m.id) ? { ...m, sort_order: orderMap.get(m.id)! } : m
+    )
+    .sort((a, b) => a.sort_order - b.sort_order);
+  saveLocalMenus(updated);
+}
+
 const COUPON_PHONE_SUFFIX = '|coupon';
 
 function mapRowToOrder(row: Record<string, unknown>): Order {

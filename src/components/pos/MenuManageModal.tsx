@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   DEFAULT_CAFE_SETTINGS,
   DEFAULT_CATEGORIES,
@@ -18,6 +18,8 @@ import {
 import {
   Building2,
   Check,
+  ChevronDown,
+  ChevronUp,
   Coffee,
   CreditCard,
   Edit3,
@@ -47,6 +49,7 @@ interface MenuManageModalProps {
     updates: Partial<Omit<MenuItem, 'id' | 'created_at'>>
   ) => Promise<void>;
   onDeleteMenu: (menuId: string) => Promise<void>;
+  onReorderMenus?: (orderedMenuIds: string[]) => Promise<void>;
   onUpdateSettings: (settings: CafeSettings) => Promise<void>;
 }
 
@@ -59,6 +62,7 @@ export default function MenuManageModal({
   onCreateMenu,
   onUpdateMenu,
   onDeleteMenu,
+  onReorderMenus,
   onUpdateSettings,
 }: MenuManageModalProps) {
   const [activeTab, setActiveTab] = useState<'menus' | 'settings'>(initialTab);
@@ -367,8 +371,112 @@ export default function MenuManageModal({
     categories.filter((c) => c.is_visible === false).map((c) => c.id)
   );
 
+  // 메뉴 순서 드래그 앤 드롭 상태 (3줄 핸들 잡고 위아래 이동)
+  const [orderedMenus, setOrderedMenus] = useState<MenuItem[]>(menus);
+  const [draggingMenuId, setDraggingMenuId] = useState<string | null>(null);
+  const draggingMenuIdRef = useRef<string | null>(null);
+  const orderedMenusRef = useRef<MenuItem[]>(menus);
+  const didOrderChangeRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    if (!draggingMenuIdRef.current) {
+      setOrderedMenus(menus);
+      orderedMenusRef.current = menus;
+    }
+  }, [menus]);
+
+  const swapMenuPositions = (sourceId: string, targetId: string) => {
+    if (sourceId === targetId) return;
+    const current = [...orderedMenusRef.current];
+    const currentFiltered =
+      filterCat === 'all'
+        ? current
+        : current.filter((m) => m.category === filterCat);
+    const fromFilteredIdx = currentFiltered.findIndex((m) => m.id === sourceId);
+    const toFilteredIdx = currentFiltered.findIndex((m) => m.id === targetId);
+    if (fromFilteredIdx === -1 || toFilteredIdx === -1) return;
+
+    const newFiltered = [...currentFiltered];
+    const [moved] = newFiltered.splice(fromFilteredIdx, 1);
+    newFiltered.splice(toFilteredIdx, 0, moved);
+
+    let nextAll: MenuItem[];
+    if (filterCat === 'all') {
+      nextAll = newFiltered;
+    } else {
+      let ptr = 0;
+      nextAll = current.map((m) =>
+        m.category === filterCat ? newFiltered[ptr++] : m
+      );
+    }
+
+    didOrderChangeRef.current = true;
+    orderedMenusRef.current = nextAll;
+    setOrderedMenus(nextAll);
+  };
+
+  const handleMoveMenuStep = async (menuId: string, direction: -1 | 1) => {
+    const current = [...orderedMenusRef.current];
+    const currentFiltered =
+      filterCat === 'all'
+        ? current
+        : current.filter((m) => m.category === filterCat);
+    const idx = currentFiltered.findIndex((m) => m.id === menuId);
+    const targetIdx = idx + direction;
+    if (idx === -1 || targetIdx < 0 || targetIdx >= currentFiltered.length) {
+      return;
+    }
+    swapMenuPositions(menuId, currentFiltered[targetIdx].id);
+    if (onReorderMenus) {
+      await onReorderMenus(orderedMenusRef.current.map((m) => m.id));
+    }
+  };
+
+  const handleDragHandlePointerDown = (
+    e: React.PointerEvent<HTMLButtonElement>,
+    menuId: string
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    draggingMenuIdRef.current = menuId;
+    didOrderChangeRef.current = false;
+    setDraggingMenuId(menuId);
+  };
+
+  const handleDragHandlePointerMove = (
+    e: React.PointerEvent<HTMLButtonElement>
+  ) => {
+    const activeId = draggingMenuIdRef.current;
+    if (!activeId) return;
+    const elem = document.elementFromPoint(e.clientX, e.clientY);
+    const row = elem?.closest('[data-menu-row-id]') as HTMLElement | null;
+    const overId = row?.dataset.menuRowId;
+    if (overId && overId !== activeId) {
+      swapMenuPositions(activeId, overId);
+    }
+  };
+
+  const handleDragHandlePointerUp = async (
+    e: React.PointerEvent<HTMLButtonElement>
+  ) => {
+    if (!draggingMenuIdRef.current) return;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    draggingMenuIdRef.current = null;
+    setDraggingMenuId(null);
+
+    if (didOrderChangeRef.current && onReorderMenus) {
+      didOrderChangeRef.current = false;
+      await onReorderMenus(orderedMenusRef.current.map((m) => m.id));
+    }
+  };
+
   const filteredMenus =
-    filterCat === 'all' ? menus : menus.filter((m) => m.category === filterCat);
+    filterCat === 'all'
+      ? orderedMenus
+      : orderedMenus.filter((m) => m.category === filterCat);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
@@ -615,15 +723,15 @@ export default function MenuManageModal({
                 )}
               </div>
 
-              {/* 품절 vs 숨김 안내 도움말 바 */}
+              {/* 품절 vs 숨김 vs 순서변경 안내 도움말 바 */}
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-white px-4 py-2 text-[11px] text-slate-500">
                 <span>
-                  • <strong className="text-rose-600">품절</strong>: 메뉴판에 보이되{' '}
-                  <span className="underline">품절 표시</span>로 선택 차단 (당일 재료 소진 시)
+                  • <strong className="text-slate-800">순서 변경</strong>: 왼쪽{' '}
+                  <strong className="text-slate-800">☰ (3줄 바)</strong>를 길게 눌러 위·아래로 끌어서 순서 이동
                 </span>
                 <span>
-                  • <strong className="text-slate-700">숨김</strong>: 삭제하지 않고{' '}
-                  <span className="underline">메뉴판에서 아예 감춤</span> (계절/일시 미판매 시)
+                  • <strong className="text-rose-600">품절</strong>: 선택 차단 /{' '}
+                  <strong className="text-slate-700">숨김</strong>: 메뉴판에서 감춤
                 </span>
               </div>
 
@@ -634,21 +742,69 @@ export default function MenuManageModal({
                     이 카테고리에 등록된 메뉴가 없습니다. 오른쪽에서 메뉴를 추가해 보세요!
                   </div>
                 ) : (
-                  filteredMenus.map((menu) => {
+                  filteredMenus.map((menu, idx) => {
                     const isCatHidden = hiddenCatIds.has(menu.category);
                     const isEffectivelyHidden = !menu.is_visible || isCatHidden;
+                    const isDragging = draggingMenuId === menu.id;
 
                     return (
                       <div
                         key={menu.id}
-                        className={`flex items-center justify-between gap-3 rounded-xl px-2 py-3 transition ${
-                          editingMenuId === menu.id
-                            ? 'bg-amber-50/80 ring-1 ring-amber-400'
-                            : isEffectivelyHidden
-                              ? 'bg-slate-50/70 opacity-60'
-                              : 'hover:bg-slate-50'
+                        data-menu-row-id={menu.id}
+                        className={`flex items-center justify-between gap-2.5 rounded-xl px-2 py-3 transition ${
+                          isDragging
+                            ? 'z-10 scale-[1.01] bg-blue-50/90 shadow-md ring-2 ring-blue-500'
+                            : editingMenuId === menu.id
+                              ? 'bg-amber-50/80 ring-1 ring-amber-400'
+                              : isEffectivelyHidden
+                                ? 'bg-slate-50/70 opacity-60'
+                                : 'hover:bg-slate-50'
                         }`}
                       >
+                        {/* 좌측: 3줄(bar 3개) 드래그 핸들 + 위/아래 버튼 */}
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onPointerDown={(e) =>
+                              handleDragHandlePointerDown(e, menu.id)
+                            }
+                            onPointerMove={handleDragHandlePointerMove}
+                            onPointerUp={handleDragHandlePointerUp}
+                            onPointerCancel={handleDragHandlePointerUp}
+                            title="누른 채로 위·아래로 움직여 메뉴 순서를 바꿉니다"
+                            className={`flex h-10 w-9 shrink-0 cursor-grab touch-none select-none flex-col items-center justify-center gap-[4px] rounded-xl border transition active:cursor-grabbing ${
+                              isDragging
+                                ? 'border-blue-400 bg-blue-100 text-blue-700'
+                                : 'border-slate-200 bg-slate-50 text-slate-500 hover:bg-slate-100 hover:text-slate-800'
+                            }`}
+                          >
+                            <span className="h-[2.5px] w-4 rounded-full bg-current" />
+                            <span className="h-[2.5px] w-4 rounded-full bg-current" />
+                            <span className="h-[2.5px] w-4 rounded-full bg-current" />
+                          </button>
+
+                          <div className="flex flex-col">
+                            <button
+                              type="button"
+                              disabled={idx === 0}
+                              onClick={() => handleMoveMenuStep(menu.id, -1)}
+                              title="위로 한 칸 이동"
+                              className="rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700 disabled:opacity-25"
+                            >
+                              <ChevronUp className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={idx === filteredMenus.length - 1}
+                              onClick={() => handleMoveMenuStep(menu.id, 1)}
+                              title="아래로 한 칸 이동"
+                              className="rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700 disabled:opacity-25"
+                            >
+                              <ChevronDown className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="truncate font-extrabold text-slate-900">

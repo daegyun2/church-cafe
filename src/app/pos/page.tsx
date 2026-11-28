@@ -15,6 +15,7 @@ import {
   fetchCafeSettings,
   fetchMenus,
   fetchTodayOrders,
+  reorderMenus,
   subscribeCafeRealtime,
   toggleMenuSoldOut,
   updateCafeSettings,
@@ -866,7 +867,7 @@ export default function CounterPosPage() {
                             <button
                               type="button"
                               onClick={() => addMenuToPosCart(menu, 'HOT')}
-                              className="flex items-center justify-center gap-1 rounded-xl bg-[#F2F4F6] py-3 text-sm font-black text-[#4E5968] transition hover:bg-[#3182F6] hover:text-white active:scale-95"
+                              className="flex items-center justify-center gap-1 rounded-xl bg-[#FFEEEE] py-3 text-sm font-black text-[#F04452] transition hover:bg-[#F04452] hover:text-white active:scale-95"
                             >
                               <Flame className="h-4 w-4" /> HOT
                             </button>
@@ -877,13 +878,27 @@ export default function CounterPosPage() {
                             onClick={() =>
                               addMenuToPosCart(menu, menu.default_temp)
                             }
-                            className="w-full rounded-xl bg-[#E8F3FF] py-3 text-sm font-black text-[#3182F6] transition hover:bg-[#3182F6] hover:text-white active:scale-95"
+                            className={`flex w-full items-center justify-center gap-1 rounded-xl py-3 text-sm font-black transition active:scale-95 ${
+                              menu.default_temp === 'HOT'
+                                ? 'bg-[#FFEEEE] text-[#F04452] hover:bg-[#F04452] hover:text-white'
+                                : menu.default_temp === 'ICE'
+                                  ? 'bg-[#E8F3FF] text-[#3182F6] hover:bg-[#3182F6] hover:text-white'
+                                  : 'bg-[#F2F4F6] text-[#4E5968] hover:bg-[#333D4B] hover:text-white'
+                            }`}
                           >
-                            + 담기 (
-                            {menu.default_temp === 'NONE'
-                              ? '단품'
-                              : menu.default_temp}
-                            )
+                            {menu.default_temp === 'HOT' && (
+                              <Flame className="h-4 w-4" />
+                            )}
+                            {menu.default_temp === 'ICE' && (
+                              <Snowflake className="h-4 w-4" />
+                            )}
+                            <span>
+                              + 담기 (
+                              {menu.default_temp === 'NONE'
+                                ? '단품'
+                                : menu.default_temp}
+                              )
+                            </span>
                           </button>
                         )}
                       </div>
@@ -910,7 +925,7 @@ export default function CounterPosPage() {
                           <span
                             className={`rounded-lg px-2 py-0.5 text-xs font-black ${
                               item.temp_option === 'HOT'
-                                ? 'bg-[#F2F4F6] text-[#4E5968]'
+                                ? 'bg-[#FFEEEE] text-[#F04452]'
                                 : 'bg-[#E8F3FF] text-[#3182F6]'
                             }`}
                           >
@@ -1150,7 +1165,7 @@ export default function CounterPosPage() {
                             isHighlighted
                               ? 'bg-white/20 text-white'
                               : drink.tempOption === 'HOT'
-                                ? 'bg-[#F2F4F6] text-[#4E5968]'
+                                ? 'bg-[#FFEEEE] text-[#F04452]'
                                 : 'bg-[#E8F3FF] text-[#3182F6]'
                           }`}
                         >
@@ -1731,7 +1746,7 @@ export default function CounterPosPage() {
                                               : 'rounded-lg px-2 py-0.5 text-xs'
                                         } ${
                                           item.temp_option === 'HOT'
-                                            ? 'bg-[#F2F4F6] text-[#4E5968]'
+                                            ? 'bg-[#FFEEEE] text-[#F04452]'
                                             : 'bg-[#E8F3FF] text-[#3182F6]'
                                         }`}
                                       >
@@ -1826,6 +1841,10 @@ export default function CounterPosPage() {
           }}
           onDeleteMenu={async (menuId) => {
             await deleteMenu(menuId);
+            await loadAllData();
+          }}
+          onReorderMenus={async (orderedIds) => {
+            await reorderMenus(orderedIds);
             await loadAllData();
           }}
           onUpdateSettings={async (newSettings) => {
