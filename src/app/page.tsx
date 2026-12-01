@@ -2,8 +2,11 @@
 
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { DEFAULT_CAFE_SETTINGS } from '@/lib/config';
-import { fetchCafeSettings, subscribeCafeRealtime } from '@/lib/store';
+import {
+  fetchCafeSettings,
+  getCachedCafeSettings,
+  subscribeCafeRealtime,
+} from '@/lib/store';
 import { isSupabaseConfigured } from '@/lib/supabase';
 import { CafeSettings } from '@/types/cafe';
 import {
@@ -18,8 +21,8 @@ import {
 } from 'lucide-react';
 
 export default function HomePage() {
-  const [cafeSettings, setCafeSettings] = useState<CafeSettings>(
-    DEFAULT_CAFE_SETTINGS
+  const [cafeSettings, setCafeSettings] = useState<CafeSettings>(() =>
+    getCachedCafeSettings()
   );
 
   useEffect(() => {

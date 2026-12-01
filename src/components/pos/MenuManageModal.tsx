@@ -287,7 +287,7 @@ export default function MenuManageModal({
   const handleSettingsSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!cafeName.trim()) {
-      alert('선교카페 이름을 입력해 주세요.');
+      alert('카페 이름을 입력해 주세요.');
       return;
     }
     setSavingSettings(true);
@@ -1217,16 +1217,16 @@ export default function MenuManageModal({
                 </div>
               )}
 
-              {/* 1. 선교카페 이름 */}
+              {/* 1. 카페 이름 */}
               <div className="rounded-3xl bg-white p-5 shadow-2xs">
                 <label className="flex items-center gap-2 text-xs font-extrabold text-[#4E5968]">
                   <Coffee className="h-4 w-4 text-[#3182F6]" />
-                  선교카페 이름
+                  카페 이름
                 </label>
                 <input
                   type="text"
                   required
-                  placeholder="예: 첨단겨자씨교회 선교카페"
+                  placeholder="예: 첨단겨자씨교회 라오카페"
                   value={cafeName}
                   onChange={(e) => setCafeName(e.target.value)}
                   className="mt-2 w-full rounded-2xl border border-[#E5E8EB] bg-[#F9FAFB] px-4 py-3 text-sm font-black text-[#191F28] focus:border-[#3182F6] focus:bg-white focus:outline-none"

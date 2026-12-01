@@ -137,7 +137,7 @@ const CHARACTER_DEFS: CharacterSpriteDef[] = [
     id: 'kani',
     name: '카니(후루야)',
     src: '/chiikawa/kani.png',
-    idleSpeech: '4층 선교카페로 오세요~ ♡',
+    idleSpeech: '4층 라오카페로 오세요~ ♡',
     preparingSpeech: '와아~ 오오...!! 맛있겠다 ♡',
     readySpeech: '얼른 픽업해 가세요~!! 👋♡',
     laneY: 0.79,

@@ -4,7 +4,6 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   CATEGORY_LABELS,
-  DEFAULT_CAFE_SETTINGS,
   formatCurrency,
   formatPhoneNumber,
   isValidAdminOrMasterPin,
@@ -16,6 +15,7 @@ import {
   fetchCafeSettings,
   fetchMenus,
   fetchTodayOrders,
+  getCachedCafeSettings,
   reorderMenus,
   subscribeCafeRealtime,
   toggleMenuSoldOut,
@@ -80,8 +80,8 @@ import {
 } from 'lucide-react';
 
 export default function CounterPosPage() {
-  const [cafeSettings, setCafeSettings] = useState<CafeSettings>(
-    DEFAULT_CAFE_SETTINGS
+  const [cafeSettings, setCafeSettings] = useState<CafeSettings>(() =>
+    getCachedCafeSettings()
   );
   // POS 앱 관리자 잠금 상태 (PIN 인증)
   const [isPosUnlocked, setIsPosUnlocked] = useState<boolean>(false);

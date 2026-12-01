@@ -2,7 +2,6 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import WinterAsciiCanvas from '@/components/board/WinterAsciiCanvas';
-import { DEFAULT_CAFE_SETTINGS } from '@/lib/config';
 import {
   CHRISTMAS_BOARD_SOUND_OPTIONS,
   ChristmasBoardSoundStyle,
@@ -12,6 +11,7 @@ import {
 import {
   fetchCafeSettings,
   fetchTodayOrders,
+  getCachedCafeSettings,
   subscribeCafeRealtime,
 } from '@/lib/store';
 import { useWakeLock } from '@/lib/useWakeLock';
@@ -73,8 +73,8 @@ const READY_MASCOTS = [
 ];
 
 export default function YouthRoomTvBoardPage() {
-  const [cafeSettings, setCafeSettings] = useState<CafeSettings>(
-    DEFAULT_CAFE_SETTINGS
+  const [cafeSettings, setCafeSettings] = useState<CafeSettings>(() =>
+    getCachedCafeSettings()
   );
   const [orders, setOrders] = useState<Order[]>([]);
   const [currentTimeStr, setCurrentTimeStr] = useState<string>('');
@@ -361,7 +361,7 @@ export default function YouthRoomTvBoardPage() {
               </span>
             </div>
             <p className="text-xs font-bold text-emerald-100 sm:text-sm">
-              주문 번호와 성함을 확인하시고 완료 시 4층 선교카페에서 음료를 수령해 주세요
+              주문 번호와 성함을 확인하시고 완료 시 4층 라오카페에서 음료를 수령해 주세요
             </p>
           </div>
         </div>
@@ -690,7 +690,7 @@ export default function YouthRoomTvBoardPage() {
             <BellRing className="h-5 w-5" />
           </span>
           <p className="text-lg font-black tracking-tight text-white sm:text-xl">
-            음료가 완성되면 <span className="underline decoration-yellow-300 decoration-2 underline-offset-4 text-yellow-300">4층 선교카페</span>에서 수령해 주세요 ☕🎄
+            음료가 완성되면 <span className="underline decoration-yellow-300 decoration-2 underline-offset-4 text-yellow-300">4층 라오카페</span>에서 수령해 주세요 ☕🎄
           </p>
         </div>
 

@@ -82,7 +82,7 @@ export async function POST(request: NextRequest) {
       status === 'ready'
         ? {
             title: `☕ [주문 ${numLabel}] 음료가 완성되었어요!`,
-            body: `${nameLabel}4층 선교카페 픽업대에서 음료를 수령해 주세요.`,
+            body: `${nameLabel}4층 라오카페 픽업대에서 음료를 수령해 주세요.`,
             url: '/order',
             tag: `order-ready-${orderId}`,
           }

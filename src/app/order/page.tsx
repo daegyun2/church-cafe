@@ -4,7 +4,6 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   CATEGORY_LABELS,
-  DEFAULT_CAFE_SETTINGS,
   formatCurrency,
   formatPhoneNumber,
   isValidPhoneNumber,
@@ -26,6 +25,7 @@ import {
   fetchMenus,
   fetchOrderById,
   fetchPublicWaitingQueue,
+  getCachedCafeSettings,
   getKstStartOfDay,
   subscribeCafeRealtime,
 } from '@/lib/store';
@@ -93,8 +93,8 @@ function saveOrderIdsToStorage(ids: string[]): void {
 }
 
 export default function GuestOrderPage() {
-  const [cafeSettings, setCafeSettings] = useState<CafeSettings>(
-    DEFAULT_CAFE_SETTINGS
+  const [cafeSettings, setCafeSettings] = useState<CafeSettings>(() =>
+    getCachedCafeSettings()
   );
   const [menus, setMenus] = useState<MenuItem[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<MenuCategory | 'all'>('all');
@@ -842,7 +842,7 @@ export default function GuestOrderPage() {
                 {completedOrder.customer_name}님, 음료가 준비되었어요
               </h1>
               <p className="mt-1.5 text-sm font-bold text-[#4E5968]">
-                4층 선교카페 픽업대에서 주문번호{' '}
+                4층 라오카페 픽업대에서 주문번호{' '}
                 <strong className="text-[#0F4C3A]">
                   #{completedOrder.order_number}
                 </strong>
@@ -1222,10 +1222,10 @@ export default function GuestOrderPage() {
             {completedOrder.payment_method === 'coupon' ? (
               <div className="mt-4 rounded-2xl bg-[#F3E8FF]/70 p-4 text-center">
                 <p className="text-sm font-extrabold text-[#7E22CE]">
-                  🎟️ 선교카페 쿠폰 사용 주문
+                  🎟️ 라오카페 쿠폰 사용 주문
                 </p>
                 <p className="mt-1 text-xs font-semibold text-[#6B21A8]">
-                  음료 픽업 시 카운터에 선교카페 쿠폰을 전달해 주세요!
+                  음료 픽업 시 카운터에 라오카페 쿠폰을 전달해 주세요!
                 </p>
               </div>
             ) : (

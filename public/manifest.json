@@ -1,7 +1,7 @@
 {
-  "name": "첨단겨자씨교회 선교카페",
-  "short_name": "선교카페",
-  "description": "첨단겨자씨교회 선교카페 스마트 모바일 주문 및 픽업 알림",
+  "name": "첨단겨자씨교회 라오카페",
+  "short_name": "라오카페",
+  "description": "첨단겨자씨교회 라오카페 스마트 모바일 주문 및 픽업 알림",
   "start_url": "/order",
   "scope": "/",
   "display": "standalone",

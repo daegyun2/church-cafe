@@ -1,4 +1,4 @@
-// 첨단겨자씨교회 선교카페 백그라운드 Web Push Service Worker
+// 첨단겨자씨교회 라오카페 백그라운드 Web Push Service Worker
 self.addEventListener('install', (event) => {
   self.skipWaiting();
 });
@@ -11,7 +11,7 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('push', (event) => {
   let payload = {
     title: '☕ 음료가 완성되었어요!',
-    body: '4층 선교카페 픽업대에서 음료를 수령해 주세요.',
+    body: '4층 라오카페 픽업대에서 음료를 수령해 주세요.',
     url: '/order',
     tag: 'church-cafe-pickup',
   };

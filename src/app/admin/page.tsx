@@ -3,7 +3,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
-  DEFAULT_CAFE_SETTINGS,
   formatCurrency,
   isValidAdminOrMasterPin,
 } from '@/lib/config';
@@ -13,6 +12,7 @@ import {
   fetchCafeSettings,
   fetchRecentOrders,
   fetchTodayOrders,
+  getCachedCafeSettings,
   subscribeCafeRealtime,
 } from '@/lib/store';
 import { CafeSettings, Order } from '@/types/cafe';
@@ -85,8 +85,8 @@ function getRelativeDayBadge(dateKey: string, todayKey: string): string {
 }
 
 export default function AdminSettlementPage() {
-  const [cafeSettings, setCafeSettings] = useState<CafeSettings>(
-    DEFAULT_CAFE_SETTINGS
+  const [cafeSettings, setCafeSettings] = useState<CafeSettings>(() =>
+    getCachedCafeSettings()
   );
   const [unlocked, setUnlocked] = useState(false);
   const [pinInput, setPinInput] = useState('');

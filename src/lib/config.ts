@@ -8,7 +8,7 @@ export const LOCKED_BANK_ACCOUNT = {
 } as const;
 
 export const CAFE_CONFIG = {
-  cafeName: '첨단겨자씨교회 선교카페',
+  cafeName: '첨단겨자씨교회 라오카페',
   bankName: LOCKED_BANK_ACCOUNT.bankName,
   accountNumber: LOCKED_BANK_ACCOUNT.accountNumber,
   accountHolder: LOCKED_BANK_ACCOUNT.accountHolder,

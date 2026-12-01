@@ -48,10 +48,50 @@ const recentCreatedOrders = new Map<string, Order>();
 
 const STORAGE_KEYS = {
   SETTINGS: 'church_cafe_settings_v1',
+  SETTINGS_CACHE: 'church_cafe_settings_cache_v1',
   MENUS: 'church_cafe_menus_v2',
   ORDERS: 'church_cafe_orders_v2',
   ORDER_SEQ: 'church_cafe_order_seq_v2',
 };
+
+function writeSettingsCache(settings: CafeSettings): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(STORAGE_KEYS.SETTINGS_CACHE, JSON.stringify(settings));
+  } catch {
+    // Ignore storage quota / private mode errors
+  }
+}
+
+/**
+ * 직전에 Supabase에서 받아 캐싱해 둔 카페 설정을 동기적으로 즉시 읽어옵니다.
+ * 초기 렌더링 시 기본값('선교카페' 등)이 잠깐 보였다가 DB 값으로 바뀌는 깜빡임을 방지합니다.
+ */
+export function getCachedCafeSettings(): CafeSettings {
+  if (typeof window === 'undefined') return DEFAULT_CAFE_SETTINGS;
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.SETTINGS_CACHE);
+    if (!raw) return DEFAULT_CAFE_SETTINGS;
+    const parsed = JSON.parse(raw) as Partial<CafeSettings>;
+    return {
+      ...DEFAULT_CAFE_SETTINGS,
+      ...parsed,
+      cafe_name:
+        typeof parsed.cafe_name === 'string' && parsed.cafe_name.trim()
+          ? parsed.cafe_name.trim()
+          : DEFAULT_CAFE_SETTINGS.cafe_name,
+      bank_name: LOCKED_BANK_ACCOUNT.bankName,
+      account_number: LOCKED_BANK_ACCOUNT.accountNumber,
+      account_holder: LOCKED_BANK_ACCOUNT.accountHolder,
+      categories:
+        Array.isArray(parsed.categories) && parsed.categories.length > 0
+          ? parsed.categories
+          : DEFAULT_CATEGORIES,
+    };
+  } catch {
+    return DEFAULT_CAFE_SETTINGS;
+  }
+}
 
 const BROADCAST_CHANNEL_NAME = 'church_cafe_realtime_channel';
 
@@ -312,7 +352,7 @@ export async function fetchCafeSettings(): Promise<CafeSettings> {
     }
 
     const rawCats = data.categories as CategoryItem[] | undefined;
-    return {
+    const resolvedSettings: CafeSettings = {
       cafe_name: resolvedCafeName,
       // DB(cafe_settings)가 외부에서 변조되더라도 입금 계좌는 코드에 잠긴 보안 계좌만 사용
       bank_name: LOCKED_BANK_ACCOUNT.bankName,
@@ -336,8 +376,12 @@ export async function fetchCafeSettings(): Promise<CafeSettings> {
       allow_coupon:
         typeof data.allow_coupon === 'boolean' ? data.allow_coupon : true,
     };
+    writeSettingsCache(resolvedSettings);
+    return resolvedSettings;
   }
-  return getLocalSettings();
+  const local = getLocalSettings();
+  writeSettingsCache(local);
+  return local;
 }
 
 export async function updateCafeSettings(
@@ -383,10 +427,12 @@ export async function updateCafeSettings(
       });
       if (retryError) throw retryError;
     }
+    writeSettingsCache(sanitized);
     saveLocalSettings(sanitized);
     return sanitized;
   }
 
+  writeSettingsCache(sanitized);
   saveLocalSettings(sanitized);
   return sanitized;
 }
