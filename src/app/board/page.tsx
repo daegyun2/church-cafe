@@ -14,6 +14,7 @@ import {
   fetchTodayOrders,
   subscribeCafeRealtime,
 } from '@/lib/store';
+import { useWakeLock } from '@/lib/useWakeLock';
 import { CafeSettings, Order, OrderStatus } from '@/types/cafe';
 import {
   BellRing,
@@ -194,19 +195,39 @@ export default function YouthRoomTvBoardPage() {
     }
   }, [triggerReadyHighlight]);
 
-  // Supabase Realtime 연동 + 4초 간격 폴링 백업
+  // 2층 청년부실 대형 TV 모니터 화면 절전 방지
+  useWakeLock(true);
+
+  // Supabase Realtime 연동(디바운스) + 4초 간격 폴링 백업 + 네트워크/화면 복구 즉시 동기화
   useEffect(() => {
     loadBoardData();
-    const unsubscribe = subscribeCafeRealtime(() => {
-      loadBoardData();
-    });
+    const unsubscribe = subscribeCafeRealtime(
+      () => {
+        loadBoardData();
+      },
+      { tables: ['orders', 'order_items', 'cafe_settings'], debounceMs: 250 }
+    );
     const pollInterval = setInterval(() => {
-      loadBoardData();
+      if (!document.hidden) {
+        loadBoardData();
+      }
     }, 4000);
+
+    const handleVisibility = () => {
+      if (!document.hidden) loadBoardData();
+    };
+    const handleOnline = () => {
+      loadBoardData();
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('online', handleOnline);
 
     return () => {
       unsubscribe();
       clearInterval(pollInterval);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('online', handleOnline);
     };
   }, [loadBoardData]);
 

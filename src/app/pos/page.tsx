@@ -43,6 +43,8 @@ import {
   stopPosIncomingOrderAlert,
   unlockAudioOnUserGesture,
 } from '@/lib/notifications';
+import { useWakeLock } from '@/lib/useWakeLock';
+import { sendOrderStatusWebPush } from '@/lib/webPush';
 import {
   BarChart3,
   BellRing,
@@ -245,6 +247,15 @@ export default function CounterPosPage() {
     }
   };
 
+  // POS 태블릿 화면 절전(꺼짐) 방지: 잠금 해제된 동안 화면을 자동으로 깨워둠
+  useWakeLock(isPosUnlocked);
+
+  // 카운터 직접 주문 중복 접수 방지용 요청 ID
+  const posRequestIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    posRequestIdRef.current = null;
+  }, [posCart, paymentMethod]);
+
   const loadAllData = useCallback(async () => {
     const [settingsData, menuList, todayOrders] = await Promise.all([
       fetchCafeSettings(),
@@ -256,13 +267,53 @@ export default function CounterPosPage() {
     setOrders(todayOrders);
   }, []);
 
+  const loadOrdersOnly = useCallback(async () => {
+    try {
+      const todayOrders = await fetchTodayOrders();
+      setOrders(todayOrders);
+    } catch {
+      // 일시적 네트워크 오류 시 다음 폴링에서 자동 복구
+    }
+  }, []);
+
+  // Realtime(디바운스) + 5초 백업 폴링 + 화면 복귀/네트워크 복구 즉시 동기화
   useEffect(() => {
     loadAllData();
-    const unsubscribe = subscribeCafeRealtime(() => {
+
+    const unsubscribe = subscribeCafeRealtime(
+      (changedTable) => {
+        if (changedTable === 'orders' || changedTable === 'order_items') {
+          loadOrdersOnly();
+        } else {
+          loadAllData();
+        }
+      },
+      { debounceMs: 250 }
+    );
+
+    const pollInterval = setInterval(() => {
+      if (!document.hidden) {
+        loadOrdersOnly();
+      }
+    }, 5000);
+
+    const handleVisibility = () => {
+      if (!document.hidden) loadAllData();
+    };
+    const handleOnline = () => {
       loadAllData();
-    });
-    return () => unsubscribe();
-  }, [loadAllData]);
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('online', handleOnline);
+
+    return () => {
+      unsubscribe();
+      clearInterval(pollInterval);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [loadAllData, loadOrdersOnly]);
 
   const visibleCategories = cafeSettings.categories.filter(
     (c) => c.is_visible !== false
@@ -322,6 +373,7 @@ export default function CounterPosPage() {
 
   const handleCreatePosOrder = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingOrder) return;
     if (posCart.length === 0) {
       alert('주문할 메뉴를 먼저 선택해 주세요.');
       return;
@@ -330,6 +382,13 @@ export default function CounterPosPage() {
     const finalName = `현장 ${todayPosCount + 1}번`;
     const finalPhone = '010-0000-0000';
 
+    if (!posRequestIdRef.current) {
+      posRequestIdRef.current =
+        typeof crypto !== 'undefined' && 'randomUUID' in crypto
+          ? crypto.randomUUID()
+          : `pos-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+    }
+
     setSubmittingOrder(true);
     try {
       await createOrder({
@@ -337,6 +396,7 @@ export default function CounterPosPage() {
         phone: finalPhone,
         payment_method: paymentMethod,
         order_source: 'pos',
+        client_request_id: posRequestIdRef.current,
         items: posCart.map((c) => ({
           menu_id: c.menu.id,
           menu_name: c.menu.name,
@@ -345,12 +405,18 @@ export default function CounterPosPage() {
           unit_price: c.menu.price,
         })),
       });
+      posRequestIdRef.current = null;
       setPosCart([]);
       setQueueTab('active');
       await loadAllData();
     } catch (err) {
       console.error(err);
-      alert('카운터 주문 생성 중 오류가 발생했습니다.');
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : '카운터 주문 생성 중 오류가 발생했습니다.';
+      alert(message);
+      await loadAllData();
     } finally {
       setSubmittingOrder(false);
     }
@@ -511,8 +577,21 @@ export default function CounterPosPage() {
 
     setBulkUpdating(true);
     try {
+      const targetOrdersMap = new Map(orders.map((o) => [o.id, o]));
       for (const id of validSelectedIds) {
         await updateOrderStatus(id, targetStatus);
+        // 픽업 호출('ready') 시 손님 스마트폰으로 백그라운드 Web Push 발송
+        if (targetStatus === 'ready') {
+          const ord = targetOrdersMap.get(id);
+          if (ord) {
+            sendOrderStatusWebPush({
+              orderId: ord.id,
+              orderNumber: ord.order_number,
+              customerName: ord.customer_name,
+              status: 'ready',
+            });
+          }
+        }
       }
       setSelectedOrderIds([]);
       await loadAllData();

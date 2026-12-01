@@ -117,7 +117,215 @@ BEGIN
   ALTER TABLE public.orders DROP CONSTRAINT IF EXISTS orders_status_check;
   ALTER TABLE public.orders ADD CONSTRAINT orders_status_check
     CHECK (status IN ('pending', 'preparing', 'ready', 'completed', 'cancelled'));
+
+  -- 더블 클릭 / 네트워크 재시도 중복 주문 방지용 Idempotency Key 컬럼 추가
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'orders' AND column_name = 'client_request_id'
+  ) THEN
+    ALTER TABLE public.orders ADD COLUMN client_request_id TEXT;
+  END IF;
 END $$;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_client_request_id
+  ON public.orders(client_request_id)
+  WHERE client_request_id IS NOT NULL;
+
+-- ============================================================================
+-- 4-1. 원자적(Atomic) 주문 생성 RPC 함수 (트랜잭션 + 매일 #1번 순번 초기화 + 서버 가격/품절 검증 + 중복 방지)
+-- ============================================================================
+CREATE OR REPLACE FUNCTION public.create_order_atomic(
+  p_customer_name TEXT,
+  p_phone TEXT,
+  p_payment_method TEXT,
+  p_order_source TEXT,
+  p_items JSONB,
+  p_client_request_id TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  v_existing_id UUID;
+  v_existing_num INTEGER;
+  v_kst_today_date DATE;
+  v_kst_start_utc TIMESTAMPTZ;
+  v_lock_key BIGINT;
+  v_next_order_number INTEGER;
+  v_initial_status TEXT;
+  v_order_id UUID;
+  v_total_amount INTEGER := 0;
+  v_item JSONB;
+  v_menu_id UUID;
+  v_menu_rec RECORD;
+  v_qty INTEGER;
+  v_unit_price INTEGER;
+  v_menu_name TEXT;
+  v_temp_option TEXT;
+  v_subtotal INTEGER;
+  v_qr_enabled BOOLEAN;
+BEGIN
+  -- 1) Idempotency 체크: 동일한 client_request_id가 이미 접수된 경우 중복 생성 없이 기존 주문 반환
+  IF p_client_request_id IS NOT NULL AND length(trim(p_client_request_id)) > 0 THEN
+    SELECT id, order_number INTO v_existing_id, v_existing_num
+    FROM public.orders
+    WHERE client_request_id = trim(p_client_request_id)
+    LIMIT 1;
+
+    IF v_existing_id IS NOT NULL THEN
+      RETURN jsonb_build_object(
+        'id', v_existing_id,
+        'order_number', v_existing_num,
+        'deduplicated', true
+      );
+    END IF;
+  END IF;
+
+  -- 2) 모바일 QR 주문인 경우 현재 주문 열림 상태인지 최종 검증
+  IF p_order_source = 'qr' THEN
+    SELECT is_qr_order_enabled INTO v_qr_enabled
+    FROM public.cafe_settings
+    WHERE id = 'default'
+    LIMIT 1;
+
+    IF v_qr_enabled = false THEN
+      RAISE EXCEPTION 'QR_ORDER_PAUSED:현재 모바일 주문이 마감되었습니다.';
+    END IF;
+  END IF;
+
+  -- 3) 주문 품목 유효성 검증
+  IF p_items IS NULL OR jsonb_typeof(p_items) <> 'array' OR jsonb_array_length(p_items) = 0 THEN
+    RAISE EXCEPTION 'EMPTY_ITEMS:주문할 메뉴가 없습니다.';
+  END IF;
+
+  -- 4) KST(한국 시간) 기준 오늘 자정 계산 + 동시 주문 순번 충돌 방지용 트랜잭션 락
+  v_kst_today_date := (NOW() AT TIME ZONE 'Asia/Seoul')::DATE;
+  v_kst_start_utc := (v_kst_today_date::TIMESTAMP AT TIME ZONE 'Asia/Seoul');
+  v_lock_key := ('x' || substr(md5('church-cafe-seq-' || v_kst_today_date::TEXT), 1, 15))::BIT(60)::BIGINT;
+  PERFORM pg_advisory_xact_lock(v_lock_key);
+
+  -- 매일 00:00(KST) 기준 #1번부터 새로 시작하는 일일 주문번호 발급
+  SELECT COALESCE(MAX(order_number), 0) + 1
+  INTO v_next_order_number
+  FROM public.orders
+  WHERE created_at >= v_kst_start_utc;
+
+  v_initial_status := CASE WHEN p_order_source = 'pos' THEN 'preparing' ELSE 'pending' END;
+
+  -- 5) 주문 마스터 임시 생성 (품목 검증 및 진짜 가격 합산 후 total_amount 확정)
+  INSERT INTO public.orders (
+    order_number,
+    customer_name,
+    phone,
+    payment_method,
+    status,
+    order_source,
+    total_amount,
+    client_request_id
+  )
+  VALUES (
+    v_next_order_number,
+    trim(p_customer_name),
+    trim(p_phone),
+    p_payment_method,
+    v_initial_status,
+    p_order_source,
+    0,
+    NULLIF(trim(COALESCE(p_client_request_id, '')), '')
+  )
+  RETURNING id INTO v_order_id;
+
+  -- 6) 각 품목별 서버 측 품절 여부 검증 & DB 기준 진짜 가격 재계산
+  FOR v_item IN SELECT * FROM jsonb_array_elements(p_items)
+  LOOP
+    v_qty := GREATEST(1, COALESCE((v_item->>'quantity')::INTEGER, 1));
+    v_temp_option := COALESCE(NULLIF(v_item->>'temp_option', ''), 'ICE');
+    v_menu_name := COALESCE(v_item->>'menu_name', '메뉴');
+    v_unit_price := GREATEST(0, COALESCE((v_item->>'unit_price')::INTEGER, 0));
+    v_menu_id := NULL;
+
+    IF NULLIF(v_item->>'menu_id', '') IS NOT NULL THEN
+      BEGIN
+        v_menu_id := (v_item->>'menu_id')::UUID;
+      EXCEPTION WHEN OTHERS THEN
+        v_menu_id := NULL;
+      END;
+    END IF;
+
+    IF v_menu_id IS NOT NULL THEN
+      SELECT id, name, price, is_sold_out, is_visible
+      INTO v_menu_rec
+      FROM public.menus
+      WHERE id = v_menu_id;
+
+      IF FOUND THEN
+        IF v_menu_rec.is_sold_out = true OR v_menu_rec.is_visible = false THEN
+          RAISE EXCEPTION 'SOLD_OUT:%', v_menu_rec.name;
+        END IF;
+        -- 클라이언트 조작 방지: 반드시 DB의 메뉴 가격과 이름 사용
+        v_unit_price := v_menu_rec.price;
+        v_menu_name := v_menu_rec.name;
+      END IF;
+    END IF;
+
+    v_subtotal := v_unit_price * v_qty;
+    v_total_amount := v_total_amount + v_subtotal;
+
+    INSERT INTO public.order_items (
+      order_id,
+      menu_id,
+      menu_name,
+      temp_option,
+      quantity,
+      unit_price,
+      subtotal
+    )
+    VALUES (
+      v_order_id,
+      v_menu_id,
+      v_menu_name,
+      v_temp_option,
+      v_qty,
+      v_unit_price,
+      v_subtotal
+    );
+  END LOOP;
+
+  -- 7) 최종 검증된 총액 반영
+  UPDATE public.orders
+  SET total_amount = v_total_amount
+  WHERE id = v_order_id;
+
+  RETURN jsonb_build_object(
+    'id', v_order_id,
+    'order_number', v_next_order_number,
+    'total_amount', v_total_amount,
+    'deduplicated', false
+  );
+END;
+$$;
+
+-- ============================================================================
+-- 4-2. 손님 스마트폰 백그라운드 Web Push 구독 테이블 (push_subscriptions)
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS public.push_subscriptions (
+  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  order_id UUID NOT NULL REFERENCES public.orders(id) ON DELETE CASCADE,
+  endpoint TEXT NOT NULL,
+  p256dh TEXT NOT NULL,
+  auth TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (order_id, endpoint)
+);
+
+CREATE INDEX IF NOT EXISTS idx_push_subscriptions_order_id
+  ON public.push_subscriptions(order_id);
+
+ALTER TABLE public.push_subscriptions ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Allow public access to push_subscriptions" ON public.push_subscriptions;
+CREATE POLICY "Allow public access to push_subscriptions" ON public.push_subscriptions
+  FOR ALL USING (true) WITH CHECK (true);
 
 -- 5. 주문 상세 품목 테이블 (order_items)
 CREATE TABLE IF NOT EXISTS public.order_items (

@@ -14,7 +14,37 @@ import {
   Order,
   OrderItem,
   OrderStatus,
+  PublicQueueOrder,
 } from '@/types/cafe';
+
+export type RealtimeTableName =
+  | 'cafe_settings'
+  | 'menus'
+  | 'orders'
+  | 'order_items';
+
+export interface SubscribeRealtimeOptions {
+  tables?: RealtimeTableName[];
+  debounceMs?: number;
+  jitterMs?: number;
+}
+
+/**
+ * 어느 기기/서버 시간대(UTC 등)에서도 한국 시간(KST, UTC+9) 기준 오늘 00:00:00을 일관되게 계산
+ */
+export function getKstStartOfDay(daysBack = 0): Date {
+  const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
+  const nowKst = new Date(Date.now() + KST_OFFSET_MS);
+  const year = nowKst.getUTCFullYear();
+  const month = nowKst.getUTCMonth();
+  const day = nowKst.getUTCDate() - daysBack;
+  const kstMidnightUtcMs = Date.UTC(year, month, day, 0, 0, 0, 0) - KST_OFFSET_MS;
+  return new Date(kstMidnightUtcMs);
+}
+
+// 메모리 내 중복 주문 방지 맵 (동일 client_request_id 연타 차단)
+const inFlightOrderRequests = new Map<string, Promise<Order>>();
+const recentCreatedOrders = new Map<string, Order>();
 
 const STORAGE_KEYS = {
   SETTINGS: 'church_cafe_settings_v1',
@@ -226,9 +256,16 @@ function saveLocalOrders(orders: Order[]) {
 }
 
 function getNextLocalOrderNumber(): number {
-  if (typeof window === 'undefined') return 101;
-  const current = parseInt(localStorage.getItem(STORAGE_KEYS.ORDER_SEQ) || '103', 10);
-  const next = current + 1;
+  if (typeof window === 'undefined') return 1;
+  const startOfDay = getKstStartOfDay();
+  const todayOrders = getLocalOrders().filter(
+    (o) => new Date(o.created_at) >= startOfDay
+  );
+  const maxToday = todayOrders.reduce(
+    (max, o) => (o.order_number > max ? o.order_number : max),
+    0
+  );
+  const next = maxToday + 1;
   localStorage.setItem(STORAGE_KEYS.ORDER_SEQ, String(next));
   return next;
 }
@@ -517,8 +554,7 @@ function mapRowToOrder(row: Record<string, unknown>): Order {
 }
 
 export async function fetchTodayOrders(): Promise<Order[]> {
-  const startOfDay = new Date();
-  startOfDay.setHours(0, 0, 0, 0);
+  const startOfDay = getKstStartOfDay();
 
   if (isSupabaseConfigured && supabase) {
     const { data, error } = await supabase
@@ -540,12 +576,70 @@ export async function fetchTodayOrders(): Promise<Order[]> {
 }
 
 /**
+ * 손님용(/order) 공개 대기열 조회 API
+ * - 개인정보 보호: 다른 손님의 이름(customer_name), 휴대폰 번호(phone), 결제수단 등을 일절 조회하지 않음
+ * - 트래픽 최소화: 오늘 pending/preparing 상태인 주문의 번호·상태·잔수만 경량 조회
+ */
+export async function fetchPublicWaitingQueue(): Promise<PublicQueueOrder[]> {
+  const startOfDay = getKstStartOfDay();
+
+  if (isSupabaseConfigured && supabase) {
+    const { data, error } = await supabase
+      .from('orders')
+      .select('id, order_number, status, created_at, order_items(quantity)')
+      .gte('created_at', startOfDay.toISOString())
+      .in('status', ['pending', 'preparing'])
+      .order('order_number', { ascending: true });
+
+    if (error) {
+      console.error('Supabase fetchPublicWaitingQueue error:', error);
+      return [];
+    }
+
+    return (data || []).map((row) => {
+      const r = row as {
+        id: string;
+        order_number: number;
+        status: OrderStatus;
+        created_at: string;
+        order_items?: { quantity: number }[];
+      };
+      const totalCups = (r.order_items || []).reduce(
+        (sum, item) => sum + (item.quantity || 0),
+        0
+      );
+      return {
+        id: r.id,
+        order_number: r.order_number,
+        status: r.status,
+        total_cups: totalCups,
+        created_at: r.created_at,
+      };
+    });
+  }
+
+  const orders = getLocalOrders();
+  return orders
+    .filter(
+      (o) =>
+        new Date(o.created_at) >= startOfDay &&
+        (o.status === 'pending' || o.status === 'preparing')
+    )
+    .sort((a, b) => a.order_number - b.order_number)
+    .map((o) => ({
+      id: o.id,
+      order_number: o.order_number,
+      status: o.status,
+      total_cups: o.items.reduce((sum, item) => sum + item.quantity, 0),
+      created_at: o.created_at,
+    }));
+}
+
+/**
  * 최근 N일(기본 60일) 동안의 주문 기록을 조회 (저번주·저저번주 일자별 매출/판매량 요약 조회용)
  */
 export async function fetchRecentOrders(daysBack = 60): Promise<Order[]> {
-  const sinceDate = new Date();
-  sinceDate.setHours(0, 0, 0, 0);
-  sinceDate.setDate(sinceDate.getDate() - daysBack);
+  const sinceDate = getKstStartOfDay(daysBack);
 
   if (isSupabaseConfigured && supabase) {
     const { data, error } = await supabase
@@ -582,29 +676,125 @@ export async function fetchOrderById(orderId: string): Promise<Order | null> {
   return orders.find((o) => o.id === orderId) || null;
 }
 
-export async function createOrder(input: CreateOrderInput): Promise<Order> {
-  const totalAmount = input.items.reduce(
-    (sum, item) => sum + item.unit_price * item.quantity,
-    0
-  );
+async function createOrderInternal(input: CreateOrderInput): Promise<Order> {
+  const cleanPhone = input.phone
+    .trim()
+    .replace(new RegExp(`\\${COUPON_PHONE_SUFFIX}$`), '');
+
   // 카운터 직접 접수(pos)는 즉시 제조 중(preparing)으로, 모바일 QR 주문(qr)은 신규 접수(pending)로 시작
   const initialStatus: OrderStatus =
     input.order_source === 'pos' ? 'preparing' : 'pending';
 
   if (isSupabaseConfigured && supabase) {
-    const cleanPhone = input.phone
-      .trim()
-      .replace(new RegExp(`\\${COUPON_PHONE_SUFFIX}$`), '');
+    const requestId = input.client_request_id?.trim() || null;
+
+    // 1차 시도: DB 트랜잭션 RPC (원자적 생성 + 매일 #1번 초기화 + 서버 측 가격/품절 검증 + Idempotency)
+    const rpcPayload = {
+      p_customer_name: input.customer_name.trim(),
+      p_phone: cleanPhone,
+      p_payment_method: input.payment_method,
+      p_order_source: input.order_source,
+      p_client_request_id: requestId,
+      p_items: input.items.map((item) => ({
+        menu_id: item.menu_id,
+        menu_name: item.menu_name,
+        temp_option: item.temp_option,
+        quantity: item.quantity,
+        unit_price: item.unit_price,
+      })),
+    };
+
+    const { data: rpcData, error: rpcError } = await supabase.rpc(
+      'create_order_atomic',
+      rpcPayload
+    );
+
+    if (!rpcError && rpcData && (rpcData as { id?: string }).id) {
+      const createdId = (rpcData as { id: string }).id;
+      const fetched = await fetchOrderById(createdId);
+      if (fetched) return fetched;
+    }
+
+    // RPC 내부에서 품절/주문마감 등 비즈니스 에러가 발생했다면 즉시 사용자에게 안내
+    if (rpcError) {
+      const msg = rpcError.message || '';
+      if (msg.includes('SOLD_OUT:')) {
+        const soldOutName = msg.split('SOLD_OUT:')[1]?.trim() || '선택한 메뉴';
+        throw new Error(
+          `방금 '${soldOutName}' 메뉴가 품절되었습니다. 메뉴판을 확인해 주세요.`
+        );
+      }
+      if (msg.includes('QR_ORDER_PAUSED:')) {
+        throw new Error(
+          '현재 모바일 주문이 마감되었습니다. 잠시 후 다시 이용해 주세요.'
+        );
+      }
+      if (msg.includes('EMPTY_ITEMS:')) {
+        throw new Error('주문할 메뉴가 비어 있습니다.');
+      }
+
+      // RPC가 아직 배포되지 않았거나(42883/PGRST202), 쿠폰 CHECK 제약이 옛 스키마인 경우에만 안전한 폴백 실행
+      const isRpcMissingOrLegacyConstraint =
+        rpcError.code === '42883' ||
+        rpcError.code === 'PGRST202' ||
+        msg.includes('create_order_atomic') ||
+        (input.payment_method === 'coupon' &&
+          msg.includes('orders_payment_method_check'));
+
+      if (!isRpcMissingOrLegacyConstraint) {
+        throw rpcError;
+      }
+    }
+
+    // 2차 폴백 경로 (SQL RPC 미배포 환경 호환): DB 기준 메뉴 가격/품절 재검증 + 일일 #1 순번 + 실패 시 수동 롤백
+    const dbMenus = await fetchMenus();
+    const menuById = new Map(dbMenus.map((m) => [m.id, m]));
+    const verifiedItems = input.items.map((item) => {
+      if (item.menu_id && menuById.has(item.menu_id)) {
+        const dbMenu = menuById.get(item.menu_id)!;
+        if (dbMenu.is_sold_out || !dbMenu.is_visible) {
+          throw new Error(
+            `방금 '${dbMenu.name}' 메뉴가 품절되었습니다. 메뉴판을 확인해 주세요.`
+          );
+        }
+        return {
+          ...item,
+          menu_name: dbMenu.name,
+          unit_price: dbMenu.price,
+        };
+      }
+      return item;
+    });
+
+    const verifiedTotalAmount = verifiedItems.reduce(
+      (sum, item) => sum + item.unit_price * item.quantity,
+      0
+    );
+
+    // KST 오늘 기준 마지막 주문번호 + 1 계산 (매일 #1번부터 시작)
+    const startOfDay = getKstStartOfDay();
+    const { data: latestToday } = await supabase
+      .from('orders')
+      .select('order_number')
+      .gte('created_at', startOfDay.toISOString())
+      .order('order_number', { ascending: false })
+      .limit(1);
+
+    const nextDailyOrderNumber =
+      latestToday && latestToday.length > 0
+        ? (latestToday[0].order_number as number) + 1
+        : 1;
 
     let { data: orderData, error: orderError } = await supabase
       .from('orders')
       .insert({
+        order_number: nextDailyOrderNumber,
         customer_name: input.customer_name.trim(),
         phone: cleanPhone,
         payment_method: input.payment_method,
         status: initialStatus,
         order_source: input.order_source,
-        total_amount: totalAmount,
+        total_amount: verifiedTotalAmount,
       })
       .select('*')
       .single();
@@ -614,12 +804,13 @@ export async function createOrder(input: CreateOrderInput): Promise<Order> {
       const retryRes = await supabase
         .from('orders')
         .insert({
+          order_number: nextDailyOrderNumber,
           customer_name: input.customer_name.trim(),
           phone: `${cleanPhone}${COUPON_PHONE_SUFFIX}`,
           payment_method: 'cash',
           status: initialStatus,
           order_source: input.order_source,
-          total_amount: totalAmount,
+          total_amount: verifiedTotalAmount,
         })
         .select('*')
         .single();
@@ -629,7 +820,7 @@ export async function createOrder(input: CreateOrderInput): Promise<Order> {
 
     if (orderError || !orderData) throw orderError;
 
-    const itemsPayload = input.items.map((item) => ({
+    const itemsPayload = verifiedItems.map((item) => ({
       order_id: orderData.id,
       menu_id: item.menu_id,
       menu_name: item.menu_name,
@@ -644,7 +835,11 @@ export async function createOrder(input: CreateOrderInput): Promise<Order> {
       .insert(itemsPayload)
       .select('*');
 
-    if (itemsError) throw itemsError;
+    if (itemsError) {
+      // 품목 저장 실패 시 유령 주문(빈 주문)이 남지 않도록 즉시 보상 삭제(롤백)
+      await supabase.from('orders').delete().eq('id', orderData.id);
+      throw itemsError;
+    }
 
     return mapRowToOrder({
       ...(orderData as Record<string, unknown>),
@@ -652,9 +847,29 @@ export async function createOrder(input: CreateOrderInput): Promise<Order> {
     });
   }
 
+  // 로컬 데모 모드: 가격/품절 검증 + 매일 #1번 순번
+  const localMenus = getLocalMenus();
+  const localMenuMap = new Map(localMenus.map((m) => [m.id, m]));
+  const verifiedLocalItems = input.items.map((item) => {
+    if (item.menu_id && localMenuMap.has(item.menu_id)) {
+      const m = localMenuMap.get(item.menu_id)!;
+      if (m.is_sold_out || !m.is_visible) {
+        throw new Error(
+          `방금 '${m.name}' 메뉴가 품절되었습니다. 메뉴판을 확인해 주세요.`
+        );
+      }
+      return { ...item, menu_name: m.name, unit_price: m.price };
+    }
+    return item;
+  });
+
+  const localTotal = verifiedLocalItems.reduce(
+    (sum, item) => sum + item.unit_price * item.quantity,
+    0
+  );
   const orderId = `order-${Date.now()}`;
   const orderNumber = getNextLocalOrderNumber();
-  const orderItems: OrderItem[] = input.items.map((item, idx) => ({
+  const orderItems: OrderItem[] = verifiedLocalItems.map((item, idx) => ({
     id: `item-${Date.now()}-${idx}`,
     order_id: orderId,
     menu_id: item.menu_id,
@@ -669,11 +884,11 @@ export async function createOrder(input: CreateOrderInput): Promise<Order> {
     id: orderId,
     order_number: orderNumber,
     customer_name: input.customer_name.trim(),
-    phone: input.phone.trim(),
+    phone: cleanPhone,
     payment_method: input.payment_method,
     status: initialStatus,
     order_source: input.order_source,
-    total_amount: totalAmount,
+    total_amount: localTotal,
     created_at: new Date().toISOString(),
     completed_at: null,
     items: orderItems,
@@ -682,6 +897,38 @@ export async function createOrder(input: CreateOrderInput): Promise<Order> {
   const orders = getLocalOrders();
   saveLocalOrders([...orders, newOrder]);
   return newOrder;
+}
+
+export async function createOrder(input: CreateOrderInput): Promise<Order> {
+  const reqId = input.client_request_id?.trim();
+
+  // 동일 client_request_id에 대한 중복 호출(연타/네트워크 재시도) 즉시 차단
+  if (reqId) {
+    const cached = recentCreatedOrders.get(reqId);
+    if (cached) return cached;
+    const inFlight = inFlightOrderRequests.get(reqId);
+    if (inFlight) return inFlight;
+  }
+
+  const promise = createOrderInternal(input)
+    .then((created) => {
+      if (reqId) {
+        recentCreatedOrders.set(reqId, created);
+        // 메모리 누수 방지: 5분 후 캐시 정리
+        setTimeout(() => recentCreatedOrders.delete(reqId), 5 * 60 * 1000);
+      }
+      return created;
+    })
+    .finally(() => {
+      if (reqId) {
+        inFlightOrderRequests.delete(reqId);
+      }
+    });
+
+  if (reqId) {
+    inFlightOrderRequests.set(reqId, promise);
+  }
+  return promise;
 }
 
 export async function updateOrderStatus(
@@ -819,8 +1066,7 @@ export async function updateOrderDetails(
 export async function clearOrderRecords(
   mode: 'completed_cancelled' | 'all' = 'completed_cancelled'
 ): Promise<number> {
-  const startOfDay = new Date();
-  startOfDay.setHours(0, 0, 0, 0);
+  const startOfDay = getKstStartOfDay();
 
   if (isSupabaseConfigured && supabase) {
     if (mode === 'all') {
@@ -864,41 +1110,62 @@ export async function clearOrderRecords(
   }
 }
 
-export function subscribeCafeRealtime(onDataChange: () => void): () => void {
+export function subscribeCafeRealtime(
+  onDataChange: (changedTable?: RealtimeTableName) => void,
+  options?: SubscribeRealtimeOptions
+): () => void {
+  const targetTables: RealtimeTableName[] = options?.tables || [
+    'cafe_settings',
+    'menus',
+    'orders',
+    'order_items',
+  ];
+  const debounceMs = options?.debounceMs ?? 300;
+  const jitterMs = options?.jitterMs ?? 0;
+
+  let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastChangedTable: RealtimeTableName | undefined;
+
+  const scheduleNotify = (table?: RealtimeTableName) => {
+    lastChangedTable = table;
+    if (debounceMs <= 0 && jitterMs <= 0) {
+      onDataChange(table);
+      return;
+    }
+    if (debounceTimer) clearTimeout(debounceTimer);
+    const delay =
+      debounceMs + (jitterMs > 0 ? Math.floor(Math.random() * jitterMs) : 0);
+    debounceTimer = setTimeout(() => {
+      debounceTimer = null;
+      onDataChange(lastChangedTable);
+    }, delay);
+  };
+
   if (isSupabaseConfigured && supabase) {
     const client = supabase;
-    const channel = client
-      .channel(`cafe-realtime-${Date.now()}`)
-      .on(
+    let channel = client.channel(
+      `cafe-realtime-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+    );
+
+    for (const table of targetTables) {
+      channel = channel.on(
         'postgres_changes',
-        { event: '*', schema: 'public', table: 'cafe_settings' },
-        () => onDataChange()
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'menus' },
-        () => onDataChange()
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'orders' },
-        () => onDataChange()
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'order_items' },
-        () => onDataChange()
-      )
-      .subscribe();
+        { event: '*', schema: 'public', table },
+        () => scheduleNotify(table)
+      );
+    }
+
+    channel.subscribe();
 
     return () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
       client.removeChannel(channel);
     };
   }
 
   if (typeof window === 'undefined') return () => {};
 
-  const handleLocal = () => onDataChange();
+  const handleLocal = () => scheduleNotify(undefined);
   const handleStorage = (e: StorageEvent) => {
     if (
       e.key === STORAGE_KEYS.SETTINGS ||
@@ -906,7 +1173,7 @@ export function subscribeCafeRealtime(onDataChange: () => void): () => void {
       e.key === STORAGE_KEYS.ORDERS ||
       e.key === null
     ) {
-      onDataChange();
+      scheduleNotify(undefined);
     }
   };
 
@@ -916,12 +1183,13 @@ export function subscribeCafeRealtime(onDataChange: () => void): () => void {
   let bc: BroadcastChannel | null = null;
   try {
     bc = new BroadcastChannel(BROADCAST_CHANNEL_NAME);
-    bc.onmessage = () => onDataChange();
+    bc.onmessage = () => scheduleNotify(undefined);
   } catch {
     // Ignore
   }
 
   return () => {
+    if (debounceTimer) clearTimeout(debounceTimer);
     window.removeEventListener('cafe-local-update', handleLocal);
     window.removeEventListener('storage', handleStorage);
     if (bc) bc.close();

@@ -1,0 +1,25 @@
+{
+  "name": "첨단겨자씨교회 선교카페",
+  "short_name": "선교카페",
+  "description": "첨단겨자씨교회 선교카페 스마트 모바일 주문 및 픽업 알림",
+  "start_url": "/order",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0B1F17",
+  "theme_color": "#0F4C3A",
+  "orientation": "portrait",
+  "icons": [
+    {
+      "src": "/chiikawa/chiikawa.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/chiikawa/chiikawa.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

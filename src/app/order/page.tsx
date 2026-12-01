@@ -15,11 +15,18 @@ import {
   unlockAudioOnUserGesture,
 } from '@/lib/notifications';
 import {
+  getWebPushStatus,
+  subscribeOrdersToWebPush,
+  syncExistingPushSubscription,
+  WebPushSupportState,
+} from '@/lib/webPush';
+import {
   createOrder,
   fetchCafeSettings,
   fetchMenus,
   fetchOrderById,
-  fetchTodayOrders,
+  fetchPublicWaitingQueue,
+  getKstStartOfDay,
   subscribeCafeRealtime,
 } from '@/lib/store';
 import {
@@ -30,6 +37,7 @@ import {
   Order,
   OrderStatus,
   PaymentMethod,
+  PublicQueueOrder,
   TempOption,
 } from '@/types/cafe';
 import {
@@ -115,40 +123,56 @@ export default function GuestOrderPage() {
   const [showWelcomeSplash, setShowWelcomeSplash] = useState<boolean>(true);
   const [isSplashFadingOut, setIsSplashFadingOut] = useState<boolean>(false);
 
-  const [activeQueueOrders, setActiveQueueOrders] = useState<Order[]>([]);
+  const [activeQueueOrders, setActiveQueueOrders] = useState<PublicQueueOrder[]>(
+    []
+  );
   const [copied, setCopied] = useState(false);
   const [liveAlertBanner, setLiveAlertBanner] = useState<string | null>(null);
-  const [notifPermission, setNotifPermission] = useState<string>('default');
+  const [pushState, setPushState] = useState<WebPushSupportState>('unsupported');
+  const [enablingPush, setEnablingPush] = useState<boolean>(false);
 
   const prevStatusMapRef = useRef<Record<string, OrderStatus>>({});
+  // 더블 클릭 / 불안정한 네트워크 재시도 시 중복 주문을 막는 Idempotency Key
+  const pendingRequestIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    pendingRequestIdRef.current = null;
+  }, [cart, paymentMethod]);
 
   // 5초 뒤 자동 메뉴판 이동 기능 제거: 손님이 직접 [메뉴판으로 돌아가기 / 추가 주문]을 누르기 전까지 주문 상태 화면 유지
   const completedOrder =
     !isViewingMenu && myOrders.length > 0
       ? myOrders.find((o) => o.id === selectedOrderId) ||
-        myOrders[myOrders.length - 1]
+      myOrders[myOrders.length - 1]
       : null;
 
-  const loadMenus = useCallback(async () => {
-    const [settingsData, data, todayOrders] = await Promise.all([
+  // 메뉴판/설정 조회 (메뉴나 카페 설정이 바뀔 때만 호출 -> 트래픽 절감)
+  const loadCatalog = useCallback(async () => {
+    const [settingsData, data] = await Promise.all([
       fetchCafeSettings(),
       fetchMenus(),
-      fetchTodayOrders(),
     ]);
     setCafeSettings(settingsData);
-    if (settingsData.allow_transfer !== false) {
-      setPaymentMethod('transfer');
-    } else if (settingsData.allow_cash !== false) {
-      setPaymentMethod('cash');
-    } else if (settingsData.allow_coupon !== false) {
-      setPaymentMethod('coupon');
-    }
+    setPaymentMethod((prev) => {
+      if (prev === 'transfer' && settingsData.allow_transfer !== false) return prev;
+      if (prev === 'cash' && settingsData.allow_cash !== false) return prev;
+      if (prev === 'coupon' && settingsData.allow_coupon !== false) return prev;
+      if (settingsData.allow_transfer !== false) return 'transfer';
+      if (settingsData.allow_cash !== false) return 'cash';
+      return 'coupon';
+    });
     setMenus(data.filter((m) => m.is_visible));
-    const waitingList = todayOrders
-      .filter((o) => o.status === 'pending' || o.status === 'preparing')
-      .sort((a, b) => a.order_number - b.order_number);
+  }, []);
+
+  // 공개 대기열 조회 (다른 손님의 이름·전화번호를 전혀 포함하지 않는 경량 조회)
+  const loadQueue = useCallback(async () => {
+    const waitingList = await fetchPublicWaitingQueue();
     setActiveQueueOrders(waitingList);
   }, []);
+
+  const loadMenus = useCallback(async () => {
+    await Promise.all([loadCatalog(), loadQueue()]);
+  }, [loadCatalog, loadQueue]);
 
   // 내 모든 주문들을 실시간 조회 및 상태 변경 감지 (어느 주문이든 상태 변경 시 즉시 알림)
   const refreshMyTrackedOrders = useCallback(async () => {
@@ -208,9 +232,7 @@ export default function GuestOrderPage() {
   }, []);
 
   useEffect(() => {
-    if (typeof window !== 'undefined' && 'Notification' in window) {
-      setNotifPermission(Notification.permission);
-    }
+    getWebPushStatus().then(setPushState);
 
     // 내 스마트폰에 저장된 주문자 이름 & 휴대폰 번호 자동 불러오기
     if (typeof window !== 'undefined') {
@@ -229,12 +251,11 @@ export default function GuestOrderPage() {
       }
     }
 
-    // 새로고침 시 오늘 내가 주문한 내역 복원 (이미 완료된 주문은 대기 화면에 안 띄우고 [내 주문내역]에서만 조회 가능)
+    // 새로고침 시 오늘(KST 기준) 내가 주문한 내역 복원
     const savedIds = loadSavedOrderIds();
     if (savedIds.length > 0) {
       Promise.all(savedIds.map((id) => fetchOrderById(id))).then((list) => {
-        const todayStart = new Date();
-        todayStart.setHours(0, 0, 0, 0);
+        const todayStart = getKstStartOfDay();
         const validToday = list.filter(
           (o): o is Order =>
             o !== null && new Date(o.created_at) >= todayStart
@@ -272,14 +293,66 @@ export default function GuestOrderPage() {
     };
   }, []);
 
+  // 테이블별 분리 구독 + 디바운스·지터 적용 (피크타임 50+명 동시 쿼리 폭발 방지)
+  // + 화면 깨어남/네트워크 복구 시 즉시 동기화 + 진행 중 주문 8초 경량 폴링 백업
+  const hasActiveGuestOrder = myOrders.some(
+    (o) =>
+      o.status === 'pending' || o.status === 'preparing' || o.status === 'ready'
+  );
+
   useEffect(() => {
     loadMenus();
-    const unsubscribe = subscribeCafeRealtime(() => {
+
+    // 1) 메뉴/설정 변경 시에만 카탈로그 재조회
+    const unsubCatalog = subscribeCafeRealtime(
+      () => {
+        loadCatalog();
+      },
+      { tables: ['menus', 'cafe_settings'], debounceMs: 400, jitterMs: 400 }
+    );
+
+    // 2) 주문 변경 시 대기열 + 내 주문만 경량 재조회 (450~1000ms 랜덤 분산으로 Thundering Herd 차단)
+    const unsubOrders = subscribeCafeRealtime(
+      () => {
+        loadQueue();
+        refreshMyTrackedOrders();
+      },
+      { tables: ['orders'], debounceMs: 450, jitterMs: 550 }
+    );
+
+    const handleVisibility = () => {
+      if (!document.hidden) {
+        loadQueue();
+        refreshMyTrackedOrders();
+      }
+    };
+    const handleOnline = () => {
       loadMenus();
       refreshMyTrackedOrders();
-    });
-    return () => unsubscribe();
-  }, [loadMenus, refreshMyTrackedOrders]);
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('online', handleOnline);
+
+    return () => {
+      unsubCatalog();
+      unsubOrders();
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [loadMenus, loadCatalog, loadQueue, refreshMyTrackedOrders]);
+
+  // 진행 중인 내 주문이 있을 때만 8초 간격 백업 폴링 (모바일 브라우저 백그라운드 복귀/소켓 끊김 대비)
+  useEffect(() => {
+    if (!hasActiveGuestOrder) return;
+    const pollId = setInterval(() => {
+      if (!document.hidden) {
+        loadQueue();
+        refreshMyTrackedOrders();
+      }
+    }, 8000);
+    return () => clearInterval(pollId);
+  }, [hasActiveGuestOrder, loadQueue, refreshMyTrackedOrders]);
 
   // 장바구니 품절 메뉴 자동 정리
   useEffect(() => {
@@ -290,15 +363,43 @@ export default function GuestOrderPage() {
     }
   }, [menus, cart]);
 
-  const requestPushPermission = async () => {
-    if (typeof window === 'undefined' || !('Notification' in window)) {
-      alert('현재 브라우저에서는 시스템 알림을 지원하지 않습니다. 화면 내 알림음과 배너로 안내해 드립니다.');
-      return;
+  // 이미 알림을 허용한 손님이 새 주문을 넣으면 자동으로 백그라운드 푸시 구독에 주문 ID 연결
+  useEffect(() => {
+    const activeIds = myOrders
+      .filter(
+        (o) =>
+          o.status === 'pending' ||
+          o.status === 'preparing' ||
+          o.status === 'ready'
+      )
+      .map((o) => o.id);
+    if (activeIds.length > 0) {
+      syncExistingPushSubscription(activeIds);
     }
-    const perm = await Notification.requestPermission();
-    setNotifPermission(perm);
-    if (perm === 'granted') {
-      playStatusAlertSound('preparing');
+  }, [myOrders]);
+
+  const handleEnableBackgroundPush = async () => {
+    if (enablingPush) return;
+    unlockAudioOnUserGesture();
+    setEnablingPush(true);
+    try {
+      const targetOrderIds = myOrders
+        .filter(
+          (o) =>
+            o.status === 'pending' ||
+            o.status === 'preparing' ||
+            o.status === 'ready'
+        )
+        .map((o) => o.id);
+      const res = await subscribeOrdersToWebPush(targetOrderIds);
+      setPushState(res.state);
+      if (res.ok) {
+        playStatusAlertSound('preparing');
+      } else if (res.message) {
+        alert(res.message);
+      }
+    } finally {
+      setEnablingPush(false);
     }
   };
 
@@ -400,6 +501,7 @@ export default function GuestOrderPage() {
 
   const handlePlaceOrder = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     unlockAudioOnUserGesture();
     if (cart.length === 0) return;
     if (!customerName.trim()) {
@@ -411,6 +513,13 @@ export default function GuestOrderPage() {
       return;
     }
 
+    if (!pendingRequestIdRef.current) {
+      pendingRequestIdRef.current =
+        typeof crypto !== 'undefined' && 'randomUUID' in crypto
+          ? crypto.randomUUID()
+          : `qr-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+    }
+
     setSubmitting(true);
     try {
       const created = await createOrder({
@@ -418,6 +527,7 @@ export default function GuestOrderPage() {
         phone: formatPhoneNumber(phone),
         payment_method: paymentMethod,
         order_source: 'qr',
+        client_request_id: pendingRequestIdRef.current,
         items: cart.map((c) => ({
           menu_id: c.menu.id,
           menu_name: c.menu.name,
@@ -426,6 +536,7 @@ export default function GuestOrderPage() {
           unit_price: c.menu.price,
         })),
       });
+      pendingRequestIdRef.current = null;
       prevStatusMapRef.current[created.id] = created.status;
       const updatedOrders = [
         ...myOrders.filter((o) => o.id !== created.id),
@@ -447,10 +558,16 @@ export default function GuestOrderPage() {
       }
       setCart([]);
       setIsCheckoutOpen(false);
-      await loadMenus();
+      await loadQueue();
     } catch (err) {
       console.error(err);
-      alert('주문 접수 중 오류가 발생했습니다. 다시 시도해 주세요.');
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : '주문 접수 중 오류가 발생했습니다. 다시 시도해 주세요.';
+      alert(message);
+      // 품절 등 상태 변경 반영을 위해 최신 메뉴판 즉시 재조회
+      await loadCatalog();
     } finally {
       setSubmitting(false);
     }
@@ -482,11 +599,11 @@ export default function GuestOrderPage() {
       key: OrderStatus;
       label: string;
     }[] = [
-      { key: 'pending', label: '주문 접수' },
-      { key: 'preparing', label: '제조 중' },
-      { key: 'ready', label: '제조 완료' },
-      { key: 'completed', label: '수령 완료' },
-    ];
+        { key: 'pending', label: '주문 접수' },
+        { key: 'preparing', label: '제조 중' },
+        { key: 'ready', label: '제조 완료' },
+        { key: 'completed', label: '수령 완료' },
+      ];
 
     const currentStepIdx = statusSteps.findIndex(
       (s) => s.key === completedOrder.status
@@ -500,7 +617,7 @@ export default function GuestOrderPage() {
     );
     const teamsAheadCount = ordersAhead.length;
     const cupsAheadCount = ordersAhead.reduce(
-      (sum, o) => sum + o.items.reduce((s, i) => s + i.quantity, 0),
+      (sum, o) => sum + o.total_cups,
       0
     );
     const myCupsCount = completedOrder.items.reduce(
@@ -553,16 +670,14 @@ export default function GuestOrderPage() {
               <button
                 type="button"
                 onClick={() => setIsOrderListExpanded((prev) => !prev)}
-                className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-extrabold shadow-[0_4px_14px_rgba(0,0,0,0.08)] transition ${
-                  isOrderListExpanded
+                className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-extrabold shadow-[0_4px_14px_rgba(0,0,0,0.08)] transition ${isOrderListExpanded
                     ? 'bg-[#0F4C3A] text-white'
                     : 'bg-white/95 text-[#191F28] hover:bg-white'
-                }`}
+                  }`}
               >
                 <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    isOrderListExpanded ? 'bg-white' : 'bg-[#0F4C3A]'
-                  }`}
+                  className={`h-1.5 w-1.5 rounded-full ${isOrderListExpanded ? 'bg-white' : 'bg-[#0F4C3A]'
+                    }`}
                 />
                 <span>내 주문 ({myOrders.length}건)</span>
                 {isOrderListExpanded ? (
@@ -607,28 +722,28 @@ export default function GuestOrderPage() {
                       const statusMeta =
                         ord.status === 'ready'
                           ? {
-                              label: '제조완료 · 픽업대기 🎉',
-                              badgeClass: 'bg-[#00C471] text-white',
-                            }
+                            label: '제조완료 · 픽업대기 🎉',
+                            badgeClass: 'bg-[#00C471] text-white',
+                          }
                           : ord.status === 'preparing'
                             ? {
-                                label: '제조 중 ☕',
-                                badgeClass: 'bg-[#FFF8E6] text-[#D97706]',
-                              }
+                              label: '제조 중 ☕',
+                              badgeClass: 'bg-[#FFF8E6] text-[#D97706]',
+                            }
                             : ord.status === 'pending'
                               ? {
-                                  label: '주문 접수',
-                                  badgeClass: 'bg-[#E8F3FF] text-[#3182F6]',
-                                }
+                                label: '주문 접수',
+                                badgeClass: 'bg-[#E8F3FF] text-[#3182F6]',
+                              }
                               : ord.status === 'completed'
                                 ? {
-                                    label: '전달 완료 ✓',
-                                    badgeClass: 'bg-[#F2F4F6] text-[#8B95A1]',
-                                  }
+                                  label: '전달 완료 ✓',
+                                  badgeClass: 'bg-[#F2F4F6] text-[#8B95A1]',
+                                }
                                 : {
-                                    label: '주문 취소',
-                                    badgeClass: 'bg-[#FFEEEE] text-[#F04452]',
-                                  };
+                                  label: '주문 취소',
+                                  badgeClass: 'bg-[#FFEEEE] text-[#F04452]',
+                                };
 
                       return (
                         <button
@@ -638,19 +753,17 @@ export default function GuestOrderPage() {
                             setSelectedOrderId(ord.id);
                             setIsOrderListExpanded(false);
                           }}
-                          className={`flex w-full items-center justify-between rounded-2xl border-2 px-3.5 py-2.5 text-left transition ${
-                            isSelected
+                          className={`flex w-full items-center justify-between rounded-2xl border-2 px-3.5 py-2.5 text-left transition ${isSelected
                               ? 'border-[#165B33] bg-emerald-50/70'
                               : 'border-transparent bg-[#F9FAFB] hover:bg-[#F2F4F6]'
-                          }`}
+                            }`}
                         >
                           <div className="flex min-w-0 items-center gap-2.5">
                             <span
-                              className={`shrink-0 rounded-xl px-2.5 py-1 font-mono text-sm font-black ${
-                                isSelected
+                              className={`shrink-0 rounded-xl px-2.5 py-1 font-mono text-sm font-black ${isSelected
                                   ? 'bg-[#3182F6] text-white'
                                   : 'bg-white text-[#191F28] shadow-2xs'
-                              }`}
+                                }`}
                             >
                               #{ord.order_number}
                             </span>
@@ -683,15 +796,14 @@ export default function GuestOrderPage() {
           {/* 실시간 상태 변경 알림 팝업 배너 */}
           {liveAlertBanner && (
             <div
-              className={`flex items-center justify-between gap-2 rounded-2xl p-3.5 text-sm font-extrabold shadow-md transition-all ${
-                completedOrder.status === 'ready'
+              className={`flex items-center justify-between gap-2 rounded-2xl p-3.5 text-sm font-extrabold shadow-md transition-all ${completedOrder.status === 'ready'
                   ? 'animate-bounce bg-[#00C471] text-white'
                   : completedOrder.status === 'preparing'
                     ? 'bg-[#3182F6] text-white'
                     : completedOrder.status === 'cancelled'
                       ? 'bg-[#F04452] text-white'
                       : 'bg-[#191F28] text-white'
-              }`}
+                }`}
             >
               <span>{liveAlertBanner}</span>
               <button
@@ -745,13 +857,12 @@ export default function GuestOrderPage() {
                   return (
                     <div
                       key={step.key}
-                      className={`flex items-center justify-center rounded-xl py-2.5 text-center text-xs font-extrabold transition ${
-                        isActive
+                      className={`flex items-center justify-center rounded-xl py-2.5 text-center text-xs font-extrabold transition ${isActive
                           ? 'bg-[#0F4C3A] text-white shadow-xs'
                           : isDone
                             ? 'bg-white text-[#0F4C3A]'
                             : 'text-[#8B95A1]'
-                      }`}
+                        }`}
                     >
                       {step.label}
                     </div>
@@ -763,16 +874,14 @@ export default function GuestOrderPage() {
             <div className="relative overflow-hidden rounded-[32px] bg-white p-6 text-center shadow-[0_12px_36px_rgba(15,23,42,0.08)]">
               {/* 상단 상태 배지 */}
               <div
-                className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1 text-xs font-extrabold ${
-                  isPreparingMode
+                className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1 text-xs font-extrabold ${isPreparingMode
                     ? 'bg-[#FFF8E6] text-[#D97706]'
                     : 'bg-[#ECFDF5] text-[#0F4C3A]'
-                }`}
+                  }`}
               >
                 <span
-                  className={`h-2 w-2 animate-ping rounded-full ${
-                    isPreparingMode ? 'bg-[#F59E0B]' : 'bg-[#00A859]'
-                  }`}
+                  className={`h-2 w-2 animate-ping rounded-full ${isPreparingMode ? 'bg-[#F59E0B]' : 'bg-[#00A859]'
+                    }`}
                 />
                 {isPendingMode && '카운터로 주문이 전송되었어요'}
                 {isPreparingMode && '카운터에서 주문을 확인하고 제조 중이에요'}
@@ -817,18 +926,90 @@ export default function GuestOrderPage() {
                     return (
                       <div
                         key={step.key}
-                        className={`flex items-center justify-center rounded-xl py-2.5 text-center text-xs font-extrabold transition ${
-                          isActive
+                        className={`flex items-center justify-center rounded-xl py-2.5 text-center text-xs font-extrabold transition ${isActive
                             ? 'bg-[#0F4C3A] text-white shadow-xs'
                             : isDone
                               ? 'bg-white text-[#0F4C3A]'
                               : 'text-[#8B95A1]'
-                        }`}
+                          }`}
                       >
                         {step.label}
                       </div>
                     );
                   })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 백그라운드 완성 알림(Web Push) 원터치 켜기 배너 */}
+          {isMyOrderWaiting && pushState !== 'unsupported' && (
+            <div
+              className={`rounded-[24px] p-4 shadow-[0_4px_20px_rgba(0,0,0,0.04)] ${pushState === 'subscribed'
+                  ? 'border border-[#00A859]/25 bg-[#ECFDF5]'
+                  : 'bg-white'
+                }`}
+            >
+              {pushState === 'subscribed' ? (
+                <div className="flex items-center gap-3">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#0F4C3A] text-white">
+                    <BellRing className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-black text-[#0F4C3A]">
+                      백그라운드 완성 알림이 켜져 있어요
+                    </p>
+                    <p className="mt-0.5 text-[11px] font-semibold text-[#4E5968]">
+                      카톡을 보거나 화면을 꺼두셔도 음료 완성 시 팝업으로 알려드려요
+                    </p>
+                  </div>
+                </div>
+              ) : pushState === 'ios-needs-pwa' ? (
+                <div className="flex items-start gap-3">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#F2F4F6] text-[#0F4C3A]">
+                    <Bell className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-extrabold text-[#191F28]">
+                      아이폰에서도 화면 끄고 완성 알림 받기
+                    </p>
+                    <p className="mt-0.5 text-[11px] leading-relaxed font-semibold text-[#6B7684]">
+                      하단 <strong className="text-[#191F28]">공유(↑) → 홈 화면에 추가</strong>로 열어두시면 매주일 앱처럼 백그라운드 알림을 받을 수 있어요.
+                    </p>
+                  </div>
+                </div>
+              ) : pushState === 'denied' ? (
+                <div className="flex items-center gap-3">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#FFEEEE] text-[#F04452]">
+                    <Bell className="h-5 w-5" />
+                  </div>
+                  <p className="text-[11px] font-semibold text-[#6B7684]">
+                    브라우저 알림 권한이 차단되어 있어요. 설정에서 허용하면 화면을 꺼도 완성 알림이 옵니다.
+                  </p>
+                </div>
+              ) : (
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#ECFDF5] text-[#0F4C3A]">
+                      <Bell className="h-5 w-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-black text-[#191F28]">
+                        화면 꺼도 완성 알림 받기
+                      </p>
+                      <p className="mt-0.5 text-[11px] font-semibold text-[#6B7684]">
+                        카톡 보거나 화면을 잠가도 완성 시 팝업이 떠요
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={enablingPush}
+                    onClick={handleEnableBackgroundPush}
+                    className="shrink-0 rounded-2xl bg-[#0F4C3A] px-3.5 py-2.5 text-xs font-black text-white shadow-xs transition hover:bg-[#0A3628] active:scale-95 disabled:opacity-50"
+                  >
+                    {enablingPush ? '켜는 중...' : '알림 켜기'}
+                  </button>
                 </div>
               )}
             </div>
@@ -906,24 +1087,19 @@ export default function GuestOrderPage() {
                   {/* 2. 내 앞 대기 주문 카드들 */}
                   {ordersAhead.length <= 3 ? (
                     ordersAhead.map((aheadOrder) => {
-                      const cupCnt = aheadOrder.items.reduce(
-                        (s, i) => s + i.quantity,
-                        0
-                      );
+                      const cupCnt = aheadOrder.total_cups;
                       const isPrep = aheadOrder.status === 'preparing';
                       return (
                         <div
                           key={aheadOrder.id}
-                          className={`flex shrink-0 flex-col items-center justify-between rounded-2xl px-3.5 py-2 ${
-                            isPrep ? 'bg-[#FFF8E6]' : 'bg-[#F2F4F6]'
-                          }`}
+                          className={`flex shrink-0 flex-col items-center justify-between rounded-2xl px-3.5 py-2 ${isPrep ? 'bg-[#FFF8E6]' : 'bg-[#F2F4F6]'
+                            }`}
                         >
                           <span
-                            className={`rounded-full px-2 py-0.5 text-[9px] font-extrabold ${
-                              isPrep
+                            className={`rounded-full px-2 py-0.5 text-[9px] font-extrabold ${isPrep
                                 ? 'bg-[#F59E0B] text-white'
                                 : 'bg-white text-[#8B95A1]'
-                            }`}
+                              }`}
                           >
                             {isPrep ? '제조중' : '대기'}
                           </span>
@@ -940,23 +1116,18 @@ export default function GuestOrderPage() {
                     <>
                       {(() => {
                         const first = ordersAhead[0];
-                        const firstCups = first.items.reduce(
-                          (s, i) => s + i.quantity,
-                          0
-                        );
+                        const firstCups = first.total_cups;
                         const isPrep = first.status === 'preparing';
                         return (
                           <div
-                            className={`flex shrink-0 flex-col items-center justify-between rounded-2xl px-3.5 py-2 ${
-                              isPrep ? 'bg-[#FFF8E6]' : 'bg-[#F2F4F6]'
-                            }`}
+                            className={`flex shrink-0 flex-col items-center justify-between rounded-2xl px-3.5 py-2 ${isPrep ? 'bg-[#FFF8E6]' : 'bg-[#F2F4F6]'
+                              }`}
                           >
                             <span
-                              className={`rounded-full px-2 py-0.5 text-[9px] font-extrabold ${
-                                isPrep
+                              className={`rounded-full px-2 py-0.5 text-[9px] font-extrabold ${isPrep
                                   ? 'bg-[#F59E0B] text-white'
                                   : 'bg-white text-[#8B95A1]'
-                              }`}
+                                }`}
                             >
                               {isPrep ? '제조중' : '대기'}
                             </span>
@@ -981,10 +1152,7 @@ export default function GuestOrderPage() {
 
                       {(() => {
                         const prev = ordersAhead[ordersAhead.length - 1];
-                        const prevCups = prev.items.reduce(
-                          (s, i) => s + i.quantity,
-                          0
-                        );
+                        const prevCups = prev.total_cups;
                         return (
                           <div className="flex shrink-0 flex-col items-center justify-between rounded-2xl bg-[#F2F4F6] px-3.5 py-2">
                             <span className="rounded-full bg-white px-2 py-0.5 text-[9px] font-extrabold text-[#8B95A1]">
@@ -1035,13 +1203,12 @@ export default function GuestOrderPage() {
                 </p>
               </div>
               <span
-                className={`rounded-xl px-3 py-1.5 text-xs font-extrabold ${
-                  completedOrder.payment_method === 'transfer'
+                className={`rounded-xl px-3 py-1.5 text-xs font-extrabold ${completedOrder.payment_method === 'transfer'
                     ? 'bg-[#E8F3FF] text-[#3182F6]'
                     : completedOrder.payment_method === 'coupon'
                       ? 'bg-[#F3E8FF] text-[#7E22CE]'
                       : 'bg-[#E8FAF0] text-[#00A859]'
-                }`}
+                  }`}
               >
                 {completedOrder.payment_method === 'transfer'
                   ? '계좌이체'
@@ -1079,11 +1246,10 @@ export default function GuestOrderPage() {
                 <button
                   type="button"
                   onClick={handleCopyAccount}
-                  className={`mt-3.5 flex w-full items-center justify-center gap-2 rounded-2xl py-3.5 text-sm font-extrabold shadow-xs transition active:scale-[0.99] ${
-                    copied
+                  className={`mt-3.5 flex w-full items-center justify-center gap-2 rounded-2xl py-3.5 text-sm font-extrabold shadow-xs transition active:scale-[0.99] ${copied
                       ? 'bg-[#00A859] text-white'
                       : 'bg-[#0F4C3A] text-white hover:bg-[#0A3628]'
-                  }`}
+                    }`}
                 >
                   {copied ? (
                     <>
@@ -1116,11 +1282,10 @@ export default function GuestOrderPage() {
                     {item.menu_name}{' '}
                     {item.temp_option !== 'NONE' && (
                       <span
-                        className={`ml-1 rounded-md px-1.5 py-0.5 text-[11px] font-extrabold ${
-                          item.temp_option === 'HOT'
+                        className={`ml-1 rounded-md px-1.5 py-0.5 text-[11px] font-extrabold ${item.temp_option === 'HOT'
                             ? 'bg-[#FFEEEE] text-[#F04452]'
                             : 'bg-[#E8F3FF] text-[#3182F6]'
-                        }`}
+                          }`}
                       >
                         {item.temp_option}
                       </span>
@@ -1167,9 +1332,8 @@ export default function GuestOrderPage() {
       {showWelcomeSplash && (
         <div
           onClick={() => setShowWelcomeSplash(false)}
-          className={`fixed inset-0 z-50 flex flex-col items-center justify-center bg-[#0B1F17] px-6 text-center text-white transition-opacity duration-500 ${
-            isSplashFadingOut ? 'pointer-events-none opacity-0' : 'opacity-100'
-          }`}
+          className={`fixed inset-0 z-50 flex flex-col items-center justify-center bg-[#0B1F17] px-6 text-center text-white transition-opacity duration-500 ${isSplashFadingOut ? 'pointer-events-none opacity-0' : 'opacity-100'
+            }`}
         >
           {/* 은은한 에메랄드/골드 앰비언트 글로우 */}
           <div
@@ -1329,11 +1493,10 @@ export default function GuestOrderPage() {
           <button
             type="button"
             onClick={() => setSelectedCategory('all')}
-            className={`shrink-0 rounded-2xl px-3.5 py-1.5 text-xs font-extrabold transition ${
-              selectedCategory === 'all'
+            className={`shrink-0 rounded-2xl px-3.5 py-1.5 text-xs font-extrabold transition ${selectedCategory === 'all'
                 ? 'bg-[#0F4C3A] text-white shadow-2xs'
                 : 'bg-[#F2F4F6] text-[#4E5968] hover:bg-[#E5E8EB]'
-            }`}
+              }`}
           >
             전체 메뉴
           </button>
@@ -1342,11 +1505,10 @@ export default function GuestOrderPage() {
               key={cat.id}
               type="button"
               onClick={() => setSelectedCategory(cat.id)}
-              className={`shrink-0 rounded-2xl px-3.5 py-1.5 text-xs font-extrabold transition ${
-                selectedCategory === cat.id
+              className={`shrink-0 rounded-2xl px-3.5 py-1.5 text-xs font-extrabold transition ${selectedCategory === cat.id
                   ? 'bg-[#0F4C3A] text-white shadow-2xs'
                   : 'bg-[#F2F4F6] text-[#4E5968] hover:bg-[#E5E8EB]'
-              }`}
+                }`}
             >
               {cat.name}
             </button>
@@ -1381,33 +1543,33 @@ export default function GuestOrderPage() {
         (() => {
           const totalWaitingTeams = activeQueueOrders.length;
           const totalWaitingCups = activeQueueOrders.reduce(
-            (sum, o) => sum + o.items.reduce((s, i) => s + i.quantity, 0),
+            (sum, o) => sum + o.total_cups,
             0
           );
           const congestion =
             totalWaitingTeams === 0
               ? {
-                  label: '바로 제조',
+                label: '바로 제조',
+                dotClass: 'bg-[#00C471]',
+                badgeClass: 'bg-[#E8FAF0] text-[#00A859]',
+              }
+              : totalWaitingTeams <= 2
+                ? {
+                  label: '여유',
                   dotClass: 'bg-[#00C471]',
                   badgeClass: 'bg-[#E8FAF0] text-[#00A859]',
                 }
-              : totalWaitingTeams <= 2
-                ? {
-                    label: '여유',
-                    dotClass: 'bg-[#00C471]',
-                    badgeClass: 'bg-[#E8FAF0] text-[#00A859]',
-                  }
                 : totalWaitingTeams <= 5
                   ? {
-                      label: '보통',
-                      dotClass: 'bg-[#F59E0B]',
-                      badgeClass: 'bg-[#FFF8E6] text-[#D97706]',
-                    }
+                    label: '보통',
+                    dotClass: 'bg-[#F59E0B]',
+                    badgeClass: 'bg-[#FFF8E6] text-[#D97706]',
+                  }
                   : {
-                      label: '혼잡',
-                      dotClass: 'bg-[#F04452]',
-                      badgeClass: 'bg-[#FFEEEE] text-[#F04452]',
-                    };
+                    label: '혼잡',
+                    dotClass: 'bg-[#F04452]',
+                    badgeClass: 'bg-[#FFEEEE] text-[#F04452]',
+                  };
 
           return (
             <div className="mx-4 mt-3.5 rounded-[24px] bg-white p-4 shadow-[0_4px_20px_rgba(0,0,0,0.03)]">
@@ -1456,23 +1618,21 @@ export default function GuestOrderPage() {
               {totalWaitingTeams > 0 && (
                 <div className="mt-3 flex items-center gap-1.5 overflow-x-auto rounded-2xl bg-[#F2F4F6] p-2">
                   {activeQueueOrders.slice(0, 3).map((o) => {
-                    const cupCnt = o.items.reduce((s, i) => s + i.quantity, 0);
+                    const cupCnt = o.total_cups;
                     const isPrep = o.status === 'preparing';
                     return (
                       <div
                         key={o.id}
-                        className={`flex shrink-0 items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-extrabold ${
-                          isPrep
+                        className={`flex shrink-0 items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-extrabold ${isPrep
                             ? 'bg-[#FFF8E6] text-[#D97706]'
                             : 'bg-white text-[#4E5968]'
-                        }`}
+                          }`}
                       >
                         <span
-                          className={`rounded-md px-1.5 py-0.5 text-[9px] font-extrabold ${
-                            isPrep
+                          className={`rounded-md px-1.5 py-0.5 text-[9px] font-extrabold ${isPrep
                               ? 'bg-[#F59E0B] text-white'
                               : 'bg-[#F2F4F6] text-[#8B95A1]'
-                          }`}
+                            }`}
                         >
                           {isPrep ? '제조중' : '대기'}
                         </span>
@@ -1516,15 +1676,14 @@ export default function GuestOrderPage() {
           return (
             <div
               key={menu.id}
-              className={`overflow-hidden rounded-[22px] bg-white transition-all ${
-                isSoldOut
+              className={`overflow-hidden rounded-[22px] bg-white transition-all ${isSoldOut
                   ? 'opacity-60'
                   : totalMenuInCart > 0
                     ? 'ring-2 ring-[#0F4C3A] shadow-[0_6px_20px_rgba(15,76,58,0.1)]'
                     : isExpanded
                       ? 'ring-1 ring-[#191F28]/15 shadow-[0_6px_20px_rgba(0,0,0,0.06)]'
                       : 'shadow-[0_2px_12px_rgba(0,0,0,0.03)]'
-              }`}
+                }`}
             >
               {/* 상단 메뉴 헤더 영역 (터치 시 아래 수량 조절 패널만 열림/닫힘 — 누른다고 바로 1잔이 담기지 않고 펼쳐진 뒤 +로 올림) */}
               <div
@@ -1540,18 +1699,16 @@ export default function GuestOrderPage() {
                     handleMenuClick(menu);
                   }
                 }}
-                className={`flex w-full items-center justify-between p-4 text-left select-none ${
-                  isSoldOut ? 'cursor-not-allowed' : 'cursor-pointer'
-                }`}
+                className={`flex w-full items-center justify-between p-4 text-left select-none ${isSoldOut ? 'cursor-not-allowed' : 'cursor-pointer'
+                  }`}
               >
                 <div className="min-w-0 flex-1 pr-3">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span
-                      className={`text-base font-extrabold ${
-                        isSoldOut
+                      className={`text-base font-extrabold ${isSoldOut
                           ? 'text-[#8B95A1] line-through'
                           : 'text-[#191F28]'
-                      }`}
+                        }`}
                     >
                       {menu.name}
                     </span>
@@ -1576,11 +1733,10 @@ export default function GuestOrderPage() {
                       </span>
                     ) : menu.default_temp !== 'NONE' ? (
                       <span
-                        className={`font-bold ${
-                          menu.default_temp === 'HOT'
+                        className={`font-bold ${menu.default_temp === 'HOT'
                             ? 'text-[#F04452]'
                             : 'text-[#3182F6]'
-                        }`}
+                          }`}
                       >
                         {menu.default_temp} 전용
                       </span>
@@ -1610,9 +1766,8 @@ export default function GuestOrderPage() {
                 <div className="flex items-center gap-2.5 text-right">
                   <div>
                     <span
-                      className={`text-base font-black ${
-                        isSoldOut ? 'text-[#8B95A1]' : 'text-[#191F28]'
-                      }`}
+                      className={`text-base font-black ${isSoldOut ? 'text-[#8B95A1]' : 'text-[#191F28]'
+                        }`}
                     >
                       {formatCurrency(menu.price)}
                     </span>
@@ -1643,11 +1798,10 @@ export default function GuestOrderPage() {
                     <div className="grid grid-cols-2 gap-2.5">
                       {/* 1. 시원한 ICE 인라인 카운터 (+ 버튼으로만 추가) */}
                       <div
-                        className={`flex items-center justify-between rounded-2xl border-2 px-3 py-2.5 transition select-none ${
-                          iceInCart > 0
+                        className={`flex items-center justify-between rounded-2xl border-2 px-3 py-2.5 transition select-none ${iceInCart > 0
                             ? 'border-[#3182F6] bg-[#E8F3FF]'
                             : 'border-slate-200 bg-white'
-                        }`}
+                          }`}
                       >
                         <div className="flex items-center gap-1.5">
                           <Snowflake className="h-4 w-4 shrink-0 text-[#3182F6]" />
@@ -1668,11 +1822,10 @@ export default function GuestOrderPage() {
                             <Minus className="h-3.5 w-3.5" />
                           </button>
                           <span
-                            className={`w-5 text-center text-base font-black ${
-                              iceInCart > 0
+                            className={`w-5 text-center text-base font-black ${iceInCart > 0
                                 ? 'text-[#3182F6]'
                                 : 'text-[#8B95A1]'
-                            }`}
+                              }`}
                           >
                             {iceInCart}
                           </span>
@@ -1690,11 +1843,10 @@ export default function GuestOrderPage() {
 
                       {/* 2. 따뜻한 HOT 인라인 카운터 (+ 버튼으로만 추가) */}
                       <div
-                        className={`flex items-center justify-between rounded-2xl border-2 px-3 py-2.5 transition select-none ${
-                          hotInCart > 0
+                        className={`flex items-center justify-between rounded-2xl border-2 px-3 py-2.5 transition select-none ${hotInCart > 0
                             ? 'border-[#F04452] bg-[#FFEEEE]'
                             : 'border-slate-200 bg-white'
-                        }`}
+                          }`}
                       >
                         <div className="flex items-center gap-1.5">
                           <Flame className="h-4 w-4 shrink-0 text-[#F04452]" />
@@ -1715,11 +1867,10 @@ export default function GuestOrderPage() {
                             <Minus className="h-3.5 w-3.5" />
                           </button>
                           <span
-                            className={`w-5 text-center text-base font-black ${
-                              hotInCart > 0
+                            className={`w-5 text-center text-base font-black ${hotInCart > 0
                                 ? 'text-[#F04452]'
                                 : 'text-[#8B95A1]'
-                            }`}
+                              }`}
                           >
                             {hotInCart}
                           </span>
@@ -1847,11 +1998,10 @@ export default function GuestOrderPage() {
                         </span>
                         {item.temp_option !== 'NONE' && (
                           <span
-                            className={`ml-1.5 rounded-md px-1.5 py-0.5 text-[10px] font-extrabold ${
-                              item.temp_option === 'HOT'
+                            className={`ml-1.5 rounded-md px-1.5 py-0.5 text-[10px] font-extrabold ${item.temp_option === 'HOT'
                                 ? 'bg-[#FFEEEE] text-[#F04452]'
                                 : 'bg-[#E8F3FF] text-[#3182F6]'
-                            }`}
+                              }`}
                           >
                             {item.temp_option}
                           </span>
@@ -1937,11 +2087,10 @@ export default function GuestOrderPage() {
                     <button
                       type="button"
                       onClick={() => setPaymentMethod('transfer')}
-                      className={`flex-1 rounded-2xl border-2 py-3.5 text-xs sm:text-sm font-extrabold transition ${
-                        paymentMethod === 'transfer'
+                      className={`flex-1 rounded-2xl border-2 py-3.5 text-xs sm:text-sm font-extrabold transition ${paymentMethod === 'transfer'
                           ? 'border-[#0F4C3A] bg-[#ECFDF5] text-[#0F4C3A]'
                           : 'border-transparent bg-[#F2F4F6] text-[#8B95A1]'
-                      }`}
+                        }`}
                     >
                       계좌이체
                     </button>
@@ -1950,11 +2099,10 @@ export default function GuestOrderPage() {
                     <button
                       type="button"
                       onClick={() => setPaymentMethod('cash')}
-                      className={`flex-1 rounded-2xl border-2 py-3.5 text-xs sm:text-sm font-extrabold transition ${
-                        paymentMethod === 'cash'
+                      className={`flex-1 rounded-2xl border-2 py-3.5 text-xs sm:text-sm font-extrabold transition ${paymentMethod === 'cash'
                           ? 'border-[#0F4C3A] bg-[#ECFDF5] text-[#0F4C3A]'
                           : 'border-transparent bg-[#F2F4F6] text-[#8B95A1]'
-                      }`}
+                        }`}
                     >
                       현금결제
                     </button>
@@ -1963,11 +2111,10 @@ export default function GuestOrderPage() {
                     <button
                       type="button"
                       onClick={() => setPaymentMethod('coupon')}
-                      className={`flex-1 rounded-2xl border-2 py-3.5 text-xs sm:text-sm font-extrabold transition ${
-                        paymentMethod === 'coupon'
+                      className={`flex-1 rounded-2xl border-2 py-3.5 text-xs sm:text-sm font-extrabold transition ${paymentMethod === 'coupon'
                           ? 'border-[#0F4C3A] bg-[#ECFDF5] text-[#0F4C3A]'
                           : 'border-transparent bg-[#F2F4F6] text-[#8B95A1]'
-                      }`}
+                        }`}
                     >
                       쿠폰사용
                     </button>
@@ -2148,28 +2295,28 @@ export default function GuestOrderPage() {
                       const statusBadge =
                         ord.status === 'ready'
                           ? {
-                              label: '제조완료 · 픽업대기 🎉',
-                              cls: 'bg-[#00C471] text-white',
-                            }
+                            label: '제조완료 · 픽업대기 🎉',
+                            cls: 'bg-[#00C471] text-white',
+                          }
                           : ord.status === 'preparing'
                             ? {
-                                label: '제조 중 ☕',
-                                cls: 'bg-[#FFF8E6] text-[#D97706]',
-                              }
+                              label: '제조 중 ☕',
+                              cls: 'bg-[#FFF8E6] text-[#D97706]',
+                            }
                             : ord.status === 'pending'
                               ? {
-                                  label: '주문 접수',
-                                  cls: 'bg-[#E8F3FF] text-[#3182F6]',
-                                }
+                                label: '주문 접수',
+                                cls: 'bg-[#E8F3FF] text-[#3182F6]',
+                              }
                               : ord.status === 'completed'
                                 ? {
-                                    label: '수령 완료 ✓',
-                                    cls: 'bg-[#E5E8EB] text-[#4E5968]',
-                                  }
+                                  label: '수령 완료 ✓',
+                                  cls: 'bg-[#E5E8EB] text-[#4E5968]',
+                                }
                                 : {
-                                    label: '취소됨',
-                                    cls: 'bg-[#FFEEEE] text-[#F04452]',
-                                  };
+                                  label: '취소됨',
+                                  cls: 'bg-[#FFEEEE] text-[#F04452]',
+                                };
 
                       return (
                         <button

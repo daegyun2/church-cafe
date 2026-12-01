@@ -79,6 +79,14 @@ export interface Order {
   items: OrderItem[];
 }
 
+export interface PublicQueueOrder {
+  id: string;
+  order_number: number;
+  status: OrderStatus;
+  total_cups: number;
+  created_at: string;
+}
+
 export interface CartItem {
   cartKey: string; // `${menu.id}-${temp_option}`
   menu: MenuItem;
@@ -91,6 +99,7 @@ export interface CreateOrderInput {
   phone: string;
   payment_method: PaymentMethod;
   order_source: OrderSource;
+  client_request_id?: string; // 더블 클릭 및 네트워크 재시도 중복 주문 방지 키
   items: {
     menu_id: string | null;
     menu_name: string;
