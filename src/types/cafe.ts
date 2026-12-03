@@ -31,13 +31,12 @@ export interface CafeSettings {
   bank_name: string;
   account_number: string;
   account_holder: string;
-  admin_pin: string;
   categories: CategoryItem[];
   is_qr_order_enabled?: boolean; // 예배 시간/브레이크 타임 모바일 QR 주문 일시 중지 여부
   qr_pause_message?: string; // 일시 중지 시 손님 화면에 보여줄 안내 문구
   allow_transfer?: boolean; // 계좌이체 결제수단 노출 여부
   allow_cash?: boolean; // 현금결제 결제수단 노출 여부
-  allow_coupon?: boolean; // 선교카페 쿠폰사용 결제수단 노출 여부
+  allow_coupon?: boolean; // 라오카페 쿠폰사용 결제수단 노출 여부
 }
 
 export interface MenuItem {
@@ -69,22 +68,41 @@ export interface Order {
   id: string;
   order_number: number;
   customer_name: string;
-  phone: string; // 전체 휴대폰 번호 (예: 010-1234-5678)
+  phone: string; // 휴대폰 뒷 4자리 (예: 5678)
   payment_method: PaymentMethod;
   status: OrderStatus;
   order_source: OrderSource;
   total_amount: number;
   created_at: string;
   completed_at?: string | null;
+  guest_access_token?: string;
   items: OrderItem[];
 }
 
 export interface PublicQueueOrder {
-  id: string;
   order_number: number;
   status: OrderStatus;
   total_cups: number;
   created_at: string;
+}
+
+export interface PublicBoardOrderItem {
+  menu_name: string;
+  temp_option: TempOption;
+  quantity: number;
+}
+
+export interface PublicBoardOrder {
+  order_number: number;
+  masked_name: string;
+  status: 'pending' | 'preparing' | 'ready';
+  created_at: string;
+  items: PublicBoardOrderItem[];
+}
+
+export interface TrackedOrderRef {
+  orderId: string;
+  token: string;
 }
 
 export interface CartItem {

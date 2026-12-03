@@ -10,12 +10,12 @@ import {
 } from '@/lib/notifications';
 import {
   fetchCafeSettings,
-  fetchTodayOrders,
+  fetchPublicBoardOrders,
   getCachedCafeSettings,
   subscribeCafeRealtime,
 } from '@/lib/store';
 import { useWakeLock } from '@/lib/useWakeLock';
-import { CafeSettings, Order, OrderStatus } from '@/types/cafe';
+import { CafeSettings, PublicBoardOrder } from '@/types/cafe';
 import {
   BellRing,
   Coffee,
@@ -76,7 +76,7 @@ export default function YouthRoomTvBoardPage() {
   const [cafeSettings, setCafeSettings] = useState<CafeSettings>(() =>
     getCachedCafeSettings()
   );
-  const [orders, setOrders] = useState<Order[]>([]);
+  const [orders, setOrders] = useState<PublicBoardOrder[]>([]);
   const [currentTimeStr, setCurrentTimeStr] = useState<string>('');
 
   // 우측 상단 토글 상태: 1) 알림 소리 ON/OFF, 2) 크리스마스 사운드 스타일 3종, 3) 치이카와 크리스마스 배경 ON/OFF
@@ -85,14 +85,17 @@ export default function YouthRoomTvBoardPage() {
     useState<ChristmasBoardSoundStyle>('musicbox');
   const [isWinterThemeOn, setIsWinterThemeOn] = useState<boolean>(true);
 
-  // 방금 '완료(픽업 대기, ready)'로 바뀐 주문 ID -> 6.5초간 대형 강조 애니메이션 표시
-  const [recentlyReadyIds, setRecentlyReadyIds] = useState<string[]>([]);
-  const [latestReadyToast, setLatestReadyToast] = useState<Order | null>(null);
+  // 방금 '완료(픽업 대기, ready)'로 바뀐 주문 번호 -> 6.5초간 대형 강조 애니메이션 표시
+  const [recentlyReadyNumbers, setRecentlyReadyNumbers] = useState<number[]>([]);
+  const [latestReadyToast, setLatestReadyToast] =
+    useState<PublicBoardOrder | null>(null);
 
-  const prevStatusMapRef = useRef<Record<string, OrderStatus>>({});
+  const prevStatusMapRef = useRef<
+    Record<number, PublicBoardOrder['status']>
+  >({});
   const isInitialLoadRef = useRef<boolean>(true);
   const highlightTimersRef = useRef<
-    Record<string, ReturnType<typeof setTimeout>>
+    Record<number, ReturnType<typeof setTimeout>>
   >({});
   const soundEnabledRef = useRef<boolean>(true);
   const soundStyleRef = useRef<ChristmasBoardSoundStyle>('musicbox');
@@ -145,23 +148,22 @@ export default function YouthRoomTvBoardPage() {
     return () => clearInterval(timer);
   }, []);
 
-  const triggerReadyHighlight = useCallback((order: Order) => {
+  const triggerReadyHighlight = useCallback((order: PublicBoardOrder) => {
     if (soundEnabledRef.current) {
       playChristmasBoardSound(soundStyleRef.current);
     }
 
+    const num = order.order_number;
     setLatestReadyToast(order);
-    setRecentlyReadyIds((prev) =>
-      prev.includes(order.id) ? prev : [...prev, order.id]
-    );
+    setRecentlyReadyNumbers((prev) => (prev.includes(num) ? prev : [...prev, num]));
 
-    if (highlightTimersRef.current[order.id]) {
-      clearTimeout(highlightTimersRef.current[order.id]);
+    if (highlightTimersRef.current[num]) {
+      clearTimeout(highlightTimersRef.current[num]);
     }
-    highlightTimersRef.current[order.id] = setTimeout(() => {
-      delete highlightTimersRef.current[order.id];
-      setRecentlyReadyIds((prev) => prev.filter((id) => id !== order.id));
-      setLatestReadyToast((prev) => (prev?.id === order.id ? null : prev));
+    highlightTimersRef.current[num] = setTimeout(() => {
+      delete highlightTimersRef.current[num];
+      setRecentlyReadyNumbers((prev) => prev.filter((n) => n !== num));
+      setLatestReadyToast((prev) => (prev?.order_number === num ? null : prev));
     }, 6500);
   }, []);
 
@@ -169,23 +171,23 @@ export default function YouthRoomTvBoardPage() {
     try {
       const [settingsData, todayOrders] = await Promise.all([
         fetchCafeSettings(),
-        fetchTodayOrders(),
+        fetchPublicBoardOrders(),
       ]);
       setCafeSettings(settingsData);
 
       // 상태 변경 감지: 기존 주문이 'ready'로 바뀌었거나 새로 'ready' 주문이 들어온 경우 알림음 & 6.5초 강조
       if (isInitialLoadRef.current) {
         todayOrders.forEach((o) => {
-          prevStatusMapRef.current[o.id] = o.status;
+          prevStatusMapRef.current[o.order_number] = o.status;
         });
         isInitialLoadRef.current = false;
       } else {
         for (const o of todayOrders) {
-          const prevStatus = prevStatusMapRef.current[o.id];
+          const prevStatus = prevStatusMapRef.current[o.order_number];
           if (o.status === 'ready' && prevStatus !== 'ready') {
             triggerReadyHighlight(o);
           }
-          prevStatusMapRef.current[o.id] = o.status;
+          prevStatusMapRef.current[o.order_number] = o.status;
         }
       }
 
@@ -290,8 +292,8 @@ export default function YouthRoomTvBoardPage() {
   const readyOrders = orders
     .filter((o) => o.status === 'ready')
     .sort((a, b) => {
-      const aRecent = recentlyReadyIds.includes(a.id) ? 1 : 0;
-      const bRecent = recentlyReadyIds.includes(b.id) ? 1 : 0;
+      const aRecent = recentlyReadyNumbers.includes(a.order_number) ? 1 : 0;
+      const bRecent = recentlyReadyNumbers.includes(b.order_number) ? 1 : 0;
       if (aRecent !== bRecent) return bRecent - aRecent;
       return b.order_number - a.order_number;
     });
@@ -374,7 +376,7 @@ export default function YouthRoomTvBoardPage() {
               <span className="text-[#E13F4A]">
                 #{latestReadyToast.order_number}
               </span>{' '}
-              {latestReadyToast.customer_name}님 음료가 완성되었습니다!
+              {latestReadyToast.masked_name}님 음료가 완성되었습니다!
             </span>
           </div>
         )}
@@ -493,7 +495,7 @@ export default function YouthRoomTvBoardPage() {
 
                   return (
                     <div
-                      key={order.id}
+                      key={order.order_number}
                       className={`relative flex flex-col justify-between rounded-3xl border-4 p-5 pt-6 transition-all ${
                         isFirst
                           ? 'border-[#FDE047] bg-white/95 text-[#191F28] shadow-[0_8px_24px_rgba(0,0,0,0.22)]'
@@ -528,7 +530,7 @@ export default function YouthRoomTvBoardPage() {
                       </div>
 
                       <p className="mt-2 truncate text-2xl font-black text-[#191F28]">
-                        {order.customer_name}
+                        {order.masked_name}
                       </p>
 
                       <p className="mt-1.5 truncate text-sm font-extrabold text-[#4E5968]">
@@ -580,7 +582,9 @@ export default function YouthRoomTvBoardPage() {
             ) : (
               <div className="grid grid-cols-1 gap-5 pt-4 sm:grid-cols-2">
                 {readyOrders.map((order) => {
-                  const isNewlyReady = recentlyReadyIds.includes(order.id);
+                  const isNewlyReady = recentlyReadyNumbers.includes(
+                    order.order_number
+                  );
                   const totalCups = order.items.reduce(
                     (s, i) => s + i.quantity,
                     0
@@ -590,7 +594,7 @@ export default function YouthRoomTvBoardPage() {
 
                   return (
                     <div
-                      key={order.id}
+                      key={order.order_number}
                       className={`relative flex flex-col justify-between rounded-[28px] border-4 p-6 pt-7 transition-all duration-500 ${
                         isNewlyReady
                           ? 'scale-[1.03] border-[#FDE047] bg-white text-[#191F28] shadow-[0_0_40px_rgba(253,224,71,0.75)] ring-4 ring-[#165B33]'
@@ -645,13 +649,13 @@ export default function YouthRoomTvBoardPage() {
                       </div>
 
                       <p className="mt-3 truncate text-3xl font-black text-[#191F28] sm:text-4xl">
-                        {order.customer_name}
+                        {order.masked_name}
                       </p>
 
                       <div className="mt-3 flex flex-wrap gap-1.5 border-t-2 border-slate-100 pt-3">
-                        {order.items.map((item) => (
+                        {order.items.map((item, itemIdx) => (
                           <span
-                            key={item.id}
+                            key={`${order.order_number}-${item.menu_name}-${item.temp_option}-${itemIdx}`}
                             className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-base font-extrabold text-[#191F28]"
                           >
                             {item.temp_option !== 'NONE' && (

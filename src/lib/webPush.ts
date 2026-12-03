@@ -1,5 +1,7 @@
 'use client';
 
+import { TrackedOrderRef } from '@/types/cafe';
+
 export type WebPushSupportState =
   | 'supported'
   | 'subscribed'
@@ -43,7 +45,6 @@ export async function getWebPushStatus(): Promise<WebPushSupportState> {
   const vapidPublicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY || '';
   if (!vapidPublicKey) return 'unsupported';
 
-  // 아이폰(iOS)은 '홈 화면에 추가'된 PWA 모드에서만 Web Push 지원
   if (isIosDevice() && !isStandalonePwa()) {
     return 'ios-needs-pwa';
   }
@@ -86,10 +87,10 @@ async function getOrRegisterServiceWorker(): Promise<ServiceWorkerRegistration |
 
 /**
  * 사용자의 클릭 제스처에서 호출하여 백그라운드 Web Push 권한을 요청하고
- * 현재 내 주문(orderIds)에 기기 구독 정보를 연결합니다.
+ * 현재 내 주문(orderId + guest_access_token 쌍)에 기기 구독 정보를 안전하게 연결합니다.
  */
 export async function subscribeOrdersToWebPush(
-  orderIds: string[]
+  orders: TrackedOrderRef[]
 ): Promise<{ ok: boolean; state: WebPushSupportState; message?: string }> {
   if (typeof window === 'undefined') {
     return { ok: false, state: 'unsupported' };
@@ -150,15 +151,24 @@ export async function subscribeOrdersToWebPush(
       });
     }
 
-    if (orderIds.length > 0) {
-      await fetch('/api/push/subscribe', {
+    const validRefs = orders.filter((o) => o.orderId && o.token);
+    if (validRefs.length > 0) {
+      const res = await fetch('/api/push/subscribe', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          orderIds,
+          orders: validRefs,
           subscription: sub.toJSON(),
         }),
       });
+      if (!res.ok) {
+        return {
+          ok: false,
+          state: 'supported',
+          message: '알림 구독 인증에 실패했습니다. 새로고침 후 다시 시도해 주세요.',
+        };
+      }
     }
 
     return { ok: true, state: 'subscribed' };
@@ -174,14 +184,15 @@ export async function subscribeOrdersToWebPush(
 
 /**
  * 이미 백그라운드 알림 권한을 허용한 손님이 새 주문을 넣었을 때,
- * 다시 묻지 않고 자동으로 새 주문 ID를 푸시 구독에 조용히 연결합니다.
+ * 다시 묻지 않고 자동으로 새 주문(orderId + token)을 푸시 구독에 조용히 연결합니다.
  */
 export async function syncExistingPushSubscription(
-  orderIds: string[]
+  orders: TrackedOrderRef[]
 ): Promise<void> {
+  const validRefs = orders.filter((o) => o.orderId && o.token);
   if (
     typeof window === 'undefined' ||
-    orderIds.length === 0 ||
+    validRefs.length === 0 ||
     !('serviceWorker' in navigator) ||
     !('Notification' in window) ||
     Notification.permission !== 'granted'
@@ -197,9 +208,10 @@ export async function syncExistingPushSubscription(
 
     await fetch('/api/push/subscribe', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        orderIds,
+        orders: validRefs,
         subscription: sub.toJSON(),
       }),
     });
@@ -211,20 +223,19 @@ export async function syncExistingPushSubscription(
 /**
  * POS에서 주문 상태를 'ready'(픽업 호출)로 바꿀 때 호출하여
  * 손님 스마트폰으로 백그라운드 푸시 알림을 전송합니다.
+ * (서버가 HttpOnly 관리자 세션 쿠키를 검증하고, DB 실제 주문 데이터로 알림 문구를 생성)
  */
 export function sendOrderStatusWebPush(params: {
   orderId: string;
-  orderNumber: number;
-  customerName: string;
   status: string;
 }): void {
   if (typeof window === 'undefined') return;
   fetch('/api/push/send', {
     method: 'POST',
+    credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(params),
   }).catch(() => {
     // 푸시 발송 실패가 POS 핵심 동작을 방해하지 않도록 조용히 무시
   });
 }
-

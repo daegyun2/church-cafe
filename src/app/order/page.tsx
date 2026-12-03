@@ -4,9 +4,11 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   CATEGORY_LABELS,
+  extractPhoneLast4,
   formatCurrency,
   formatPhoneNumber,
   isValidPhoneNumber,
+  ORDER_LIMITS,
 } from '@/lib/config';
 import {
   playStatusAlertSound,
@@ -23,11 +25,11 @@ import {
   createOrder,
   fetchCafeSettings,
   fetchMenus,
-  fetchOrderById,
   fetchPublicWaitingQueue,
   getCachedCafeSettings,
   getKstStartOfDay,
   subscribeCafeRealtime,
+  trackGuestOrders,
 } from '@/lib/store';
 import {
   CafeSettings,
@@ -39,6 +41,7 @@ import {
   PaymentMethod,
   PublicQueueOrder,
   TempOption,
+  TrackedOrderRef,
 } from '@/types/cafe';
 import {
   Bell,
@@ -60,36 +63,39 @@ import {
   X,
 } from 'lucide-react';
 
-const ACTIVE_ORDER_STORAGE_KEY = 'church_cafe_active_guest_order_id';
-const ACTIVE_ORDER_IDS_STORAGE_KEY = 'church_cafe_active_guest_order_ids';
+const ACTIVE_ORDER_REFS_STORAGE_KEY = 'church_cafe_active_guest_order_refs_v2';
 const GUEST_PROFILE_STORAGE_KEY = 'church_cafe_guest_profile';
 
-function loadSavedOrderIds(): string[] {
+function loadSavedOrderRefs(): TrackedOrderRef[] {
   if (typeof window === 'undefined') return [];
   try {
-    const rawList = localStorage.getItem(ACTIVE_ORDER_IDS_STORAGE_KEY);
-    if (rawList) {
-      const parsed = JSON.parse(rawList);
-      if (Array.isArray(parsed)) {
-        return parsed.filter((id): id is string => typeof id === 'string');
-      }
-    }
-    const single = localStorage.getItem(ACTIVE_ORDER_STORAGE_KEY);
-    return single ? [single] : [];
+    const rawList = localStorage.getItem(ACTIVE_ORDER_REFS_STORAGE_KEY);
+    if (!rawList) return [];
+    const parsed = JSON.parse(rawList);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is TrackedOrderRef =>
+        Boolean(item) &&
+        typeof item.orderId === 'string' &&
+        typeof item.token === 'string' &&
+        item.orderId.trim().length > 0 &&
+        item.token.trim().length > 0
+    );
   } catch {
     return [];
   }
 }
 
-function saveOrderIdsToStorage(ids: string[]): void {
+function saveOrderRefsToStorage(refs: TrackedOrderRef[]): void {
   if (typeof window === 'undefined') return;
-  const unique = Array.from(new Set(ids));
-  localStorage.setItem(ACTIVE_ORDER_IDS_STORAGE_KEY, JSON.stringify(unique));
-  if (unique.length > 0) {
-    localStorage.setItem(ACTIVE_ORDER_STORAGE_KEY, unique[unique.length - 1]);
-  } else {
-    localStorage.removeItem(ACTIVE_ORDER_STORAGE_KEY);
+  const dedupMap = new Map<string, TrackedOrderRef>();
+  for (const ref of refs) {
+    if (ref.orderId && ref.token) {
+      dedupMap.set(ref.orderId, { orderId: ref.orderId, token: ref.token });
+    }
   }
+  const unique = Array.from(dedupMap.values()).slice(-20);
+  localStorage.setItem(ACTIVE_ORDER_REFS_STORAGE_KEY, JSON.stringify(unique));
 }
 
 export default function GuestOrderPage() {
@@ -104,7 +110,7 @@ export default function GuestOrderPage() {
 
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
   const [customerName, setCustomerName] = useState('');
-  const [phone, setPhone] = useState('010-');
+  const [phone, setPhone] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('transfer');
   const [submitting, setSubmitting] = useState(false);
 
@@ -174,18 +180,15 @@ export default function GuestOrderPage() {
     await Promise.all([loadCatalog(), loadQueue()]);
   }, [loadCatalog, loadQueue]);
 
-  // 내 모든 주문들을 실시간 조회 및 상태 변경 감지 (어느 주문이든 상태 변경 시 즉시 알림)
+  // 내 모든 주문들을 소유권 토큰(guest_access_token) 검증 후 실시간 조회 및 상태 변경 감지
   const refreshMyTrackedOrders = useCallback(async () => {
-    const savedIds = loadSavedOrderIds();
-    if (savedIds.length === 0) {
+    const savedRefs = loadSavedOrderRefs();
+    if (savedRefs.length === 0) {
       setMyOrders([]);
       return;
     }
 
-    const fetchedList = await Promise.all(
-      savedIds.map((id) => fetchOrderById(id))
-    );
-    const validOrders = fetchedList.filter((o): o is Order => o !== null);
+    const validOrders = await trackGuestOrders(savedRefs);
 
     for (const latest of validOrders) {
       const prevStatus = prevStatusMapRef.current[latest.id];
@@ -234,7 +237,7 @@ export default function GuestOrderPage() {
   useEffect(() => {
     getWebPushStatus().then(setPushState);
 
-    // 내 스마트폰에 저장된 주문자 이름 & 휴대폰 번호 자동 불러오기
+    // 내 스마트폰에 저장된 주문자 이름 & 휴대폰 뒷 4자리 자동 불러오기
     if (typeof window !== 'undefined') {
       try {
         const savedProfile = localStorage.getItem(GUEST_PROFILE_STORAGE_KEY);
@@ -243,27 +246,35 @@ export default function GuestOrderPage() {
             name?: string;
             phone?: string;
           };
-          if (parsed.name) setCustomerName(parsed.name);
-          if (parsed.phone) setPhone(parsed.phone);
+          if (parsed.name) {
+            setCustomerName(
+              parsed.name.slice(0, ORDER_LIMITS.MAX_CUSTOMER_NAME_LENGTH)
+            );
+          }
+          if (parsed.phone) {
+            setPhone(extractPhoneLast4(parsed.phone));
+          }
         }
       } catch {
         // Ignore
       }
     }
 
-    // 새로고침 시 오늘(KST 기준) 내가 주문한 내역 복원
-    const savedIds = loadSavedOrderIds();
-    if (savedIds.length > 0) {
-      Promise.all(savedIds.map((id) => fetchOrderById(id))).then((list) => {
+    // 새로고침 시 오늘(KST 기준) 내가 주문한 내역 복원 (토큰 검증 기반)
+    const savedRefs = loadSavedOrderRefs();
+    if (savedRefs.length > 0) {
+      trackGuestOrders(savedRefs).then((list) => {
         const todayStart = getKstStartOfDay();
         const validToday = list.filter(
-          (o): o is Order =>
-            o !== null && new Date(o.created_at) >= todayStart
+          (o) => new Date(o.created_at) >= todayStart
         );
+        const validIdSet = new Set(validToday.map((o) => o.id));
         validToday.forEach((o) => {
           prevStatusMapRef.current[o.id] = o.status;
         });
-        saveOrderIdsToStorage(validToday.map((o) => o.id));
+        saveOrderRefsToStorage(
+          savedRefs.filter((ref) => validIdSet.has(ref.orderId))
+        );
         setMyOrders(validToday);
 
         const activeOnes = validToday.filter(
@@ -363,18 +374,23 @@ export default function GuestOrderPage() {
     }
   }, [menus, cart]);
 
-  // 이미 알림을 허용한 손님이 새 주문을 넣으면 자동으로 백그라운드 푸시 구독에 주문 ID 연결
+  // 이미 알림을 허용한 손님이 새 주문을 넣으면 자동으로 백그라운드 푸시 구독에 (orderId + token) 연결
   useEffect(() => {
-    const activeIds = myOrders
-      .filter(
-        (o) =>
-          o.status === 'pending' ||
-          o.status === 'preparing' ||
-          o.status === 'ready'
-      )
-      .map((o) => o.id);
-    if (activeIds.length > 0) {
-      syncExistingPushSubscription(activeIds);
+    const activeIdSet = new Set(
+      myOrders
+        .filter(
+          (o) =>
+            o.status === 'pending' ||
+            o.status === 'preparing' ||
+            o.status === 'ready'
+        )
+        .map((o) => o.id)
+    );
+    const activeRefs = loadSavedOrderRefs().filter((ref) =>
+      activeIdSet.has(ref.orderId)
+    );
+    if (activeRefs.length > 0) {
+      syncExistingPushSubscription(activeRefs);
     }
   }, [myOrders]);
 
@@ -383,15 +399,20 @@ export default function GuestOrderPage() {
     unlockAudioOnUserGesture();
     setEnablingPush(true);
     try {
-      const targetOrderIds = myOrders
-        .filter(
-          (o) =>
-            o.status === 'pending' ||
-            o.status === 'preparing' ||
-            o.status === 'ready'
-        )
-        .map((o) => o.id);
-      const res = await subscribeOrdersToWebPush(targetOrderIds);
+      const activeIdSet = new Set(
+        myOrders
+          .filter(
+            (o) =>
+              o.status === 'pending' ||
+              o.status === 'preparing' ||
+              o.status === 'ready'
+          )
+          .map((o) => o.id)
+      );
+      const targetRefs = loadSavedOrderRefs().filter((ref) =>
+        activeIdSet.has(ref.orderId)
+      );
+      const res = await subscribeOrdersToWebPush(targetRefs);
       setPushState(res.state);
       if (res.ok) {
         playStatusAlertSound('preparing');
@@ -450,7 +471,10 @@ export default function GuestOrderPage() {
     setCart((prev) => {
       const idx = prev.findIndex((i) => i.cartKey === cartKey);
       if (idx > -1) {
-        const nextQty = prev[idx].quantity + delta;
+        const nextQty = Math.min(
+          ORDER_LIMITS.MAX_QUANTITY_PER_ITEM,
+          prev[idx].quantity + delta
+        );
         if (nextQty <= 0) {
           return prev.filter((i) => i.cartKey !== cartKey);
         }
@@ -459,13 +483,19 @@ export default function GuestOrderPage() {
         return updated;
       }
       if (delta <= 0) return prev;
+      if (prev.length >= ORDER_LIMITS.MAX_ITEMS_PER_ORDER) {
+        alert(
+          `한 번에 최대 ${ORDER_LIMITS.MAX_ITEMS_PER_ORDER}종류까지만 담을 수 있습니다.`
+        );
+        return prev;
+      }
       return [
         ...prev,
         {
           cartKey,
           menu,
           temp_option: temp,
-          quantity: delta,
+          quantity: Math.min(ORDER_LIMITS.MAX_QUANTITY_PER_ITEM, delta),
         },
       ];
     });
@@ -492,7 +522,13 @@ export default function GuestOrderPage() {
       prev
         .map((item) =>
           item.cartKey === cartKey
-            ? { ...item, quantity: Math.max(0, item.quantity + delta) }
+            ? {
+                ...item,
+                quantity: Math.min(
+                  ORDER_LIMITS.MAX_QUANTITY_PER_ITEM,
+                  Math.max(0, item.quantity + delta)
+                ),
+              }
             : item
         )
         .filter((item) => item.quantity > 0)
@@ -504,12 +540,19 @@ export default function GuestOrderPage() {
     if (submitting) return;
     unlockAudioOnUserGesture();
     if (cart.length === 0) return;
-    if (!customerName.trim()) {
-      alert('주문자 성함을 입력해 주세요.');
+    const trimmedName = customerName.trim();
+    if (
+      !trimmedName ||
+      trimmedName.length > ORDER_LIMITS.MAX_CUSTOMER_NAME_LENGTH
+    ) {
+      alert(
+        `주문자 성함을 1~${ORDER_LIMITS.MAX_CUSTOMER_NAME_LENGTH}자 이내로 입력해 주세요.`
+      );
       return;
     }
-    if (!isValidPhoneNumber(phone)) {
-      alert('휴대폰 번호 전체(예: 010-1234-5678)를 정확히 입력해 주세요.');
+    const cleanPhoneLast4 = formatPhoneNumber(phone);
+    if (!isValidPhoneNumber(cleanPhoneLast4)) {
+      alert('휴대폰 뒷 4자리(숫자 4자리)를 정확히 입력해 주세요.');
       return;
     }
 
@@ -523,8 +566,8 @@ export default function GuestOrderPage() {
     setSubmitting(true);
     try {
       const created = await createOrder({
-        customer_name: customerName.trim(),
-        phone: formatPhoneNumber(phone),
+        customer_name: trimmedName,
+        phone: cleanPhoneLast4,
         payment_method: paymentMethod,
         order_source: 'qr',
         client_request_id: pendingRequestIdRef.current,
@@ -546,13 +589,19 @@ export default function GuestOrderPage() {
       setSelectedOrderId(created.id);
       setIsViewingMenu(false);
       setLiveAlertBanner(null);
-      saveOrderIdsToStorage(updatedOrders.map((o) => o.id));
+      if (created.guest_access_token) {
+        const prevRefs = loadSavedOrderRefs();
+        saveOrderRefsToStorage([
+          ...prevRefs,
+          { orderId: created.id, token: created.guest_access_token },
+        ]);
+      }
       if (typeof window !== 'undefined') {
         localStorage.setItem(
           GUEST_PROFILE_STORAGE_KEY,
           JSON.stringify({
-            name: customerName.trim(),
-            phone: formatPhoneNumber(phone),
+            name: trimmedName,
+            phone: cleanPhoneLast4,
           })
         );
       }
@@ -612,7 +661,6 @@ export default function GuestOrderPage() {
     const ordersAhead = activeQueueOrders.filter(
       (o) =>
         o.order_number < completedOrder.order_number &&
-        o.id !== completedOrder.id &&
         (o.status === 'pending' || o.status === 'preparing')
     );
     const teamsAheadCount = ordersAhead.length;
@@ -1091,7 +1139,7 @@ export default function GuestOrderPage() {
                       const isPrep = aheadOrder.status === 'preparing';
                       return (
                         <div
-                          key={aheadOrder.id}
+                          key={aheadOrder.order_number}
                           className={`flex shrink-0 flex-col items-center justify-between rounded-2xl px-3.5 py-2 ${isPrep ? 'bg-[#FFF8E6]' : 'bg-[#F2F4F6]'
                             }`}
                         >
@@ -1622,7 +1670,7 @@ export default function GuestOrderPage() {
                     const isPrep = o.status === 'preparing';
                     return (
                       <div
-                        key={o.id}
+                        key={o.order_number}
                         className={`flex shrink-0 items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-extrabold ${isPrep
                             ? 'bg-[#FFF8E6] text-[#D97706]'
                             : 'bg-white text-[#4E5968]'
@@ -2044,7 +2092,7 @@ export default function GuestOrderPage() {
                 </div>
               </div>
 
-              {/* 주문자 이름 & 휴대폰 번호 전체 입력 */}
+              {/* 주문자 이름 & 휴대폰 뒷 4자리 입력 */}
               <div className="space-y-3">
                 <div>
                   <label className="block text-xs font-extrabold text-[#4E5968]">
@@ -2053,6 +2101,7 @@ export default function GuestOrderPage() {
                   <input
                     type="text"
                     required
+                    maxLength={ORDER_LIMITS.MAX_CUSTOMER_NAME_LENGTH}
                     placeholder="예: 홍길동"
                     value={customerName}
                     onChange={(e) => setCustomerName(e.target.value)}
@@ -2062,17 +2111,17 @@ export default function GuestOrderPage() {
 
                 <div>
                   <label className="block text-xs font-extrabold text-[#4E5968]">
-                    휴대폰 번호 *
+                    휴대폰 뒷 4자리 *
                   </label>
                   <input
                     type="tel"
                     inputMode="numeric"
-                    maxLength={13}
+                    maxLength={4}
                     required
-                    placeholder="010-1234-5678"
+                    placeholder="예: 5678"
                     value={phone}
                     onChange={(e) => setPhone(formatPhoneNumber(e.target.value))}
-                    className="mt-1.5 w-full rounded-2xl border border-[#E5E8EB] bg-[#F9FAFB] px-4 py-3.5 text-lg font-black tracking-wider text-[#191F28] focus:border-[#0F4C3A] focus:bg-white focus:outline-none"
+                    className="mt-1.5 w-full rounded-2xl border border-[#E5E8EB] bg-[#F9FAFB] px-4 py-3.5 text-lg font-black tracking-[0.25em] text-[#191F28] focus:border-[#0F4C3A] focus:bg-white focus:outline-none"
                   />
                 </div>
               </div>

@@ -1,27 +1,48 @@
-import { NextResponse } from 'next/server';
-import { isSupabaseConfigured, supabase } from '@/lib/supabase';
+import { NextRequest, NextResponse } from 'next/server';
+import { safeEqualString } from '@/lib/security';
+import { isSupabaseAdminConfigured, supabaseAdmin } from '@/lib/supabaseAdmin';
 
 export const dynamic = 'force-dynamic';
 
 /**
  * Supabase 무료 플랜 7일 미사용 일시정지(Pause) 방지용 Keep-Alive 엔드포인트
- * Vercel Cron (vercel.json)에 의해 정기적으로 호출되어 cafe_settings 테이블을 1회 조회합니다.
+ * - Vercel Cron은 CRON_SECRET 환경변수 설정 시 자동으로 Authorization: Bearer <CRON_SECRET> 헤더를 전송합니다.
+ * - 외부 무단 반복 호출을 막기 위해 CRON_SECRET 검증을 필수로 수행합니다.
  */
-export async function GET() {
+export async function GET(request: NextRequest) {
   const checkedAt = new Date().toISOString();
+  const cronSecret = process.env.CRON_SECRET?.trim() || '';
 
-  if (!isSupabaseConfigured || !supabase) {
+  if (!cronSecret) {
+    return NextResponse.json(
+      {
+        ok: false,
+        error: 'CRON_SECRET is not configured',
+        checkedAt,
+      },
+      { status: 503 }
+    );
+  }
+
+  const authHeader = request.headers.get('authorization') || '';
+  const expectedHeader = `Bearer ${cronSecret}`;
+  if (!safeEqualString(authHeader, expectedHeader)) {
+    return NextResponse.json(
+      { ok: false, error: 'Unauthorized', checkedAt },
+      { status: 401 }
+    );
+  }
+
+  if (!isSupabaseAdminConfigured || !supabaseAdmin) {
     return NextResponse.json({
       ok: true,
       mode: 'local-demo',
-      message:
-        'Supabase 환경변수가 아직 설정되지 않았습니다 (로컬 데모 모드 동작 중).',
       checkedAt,
     });
   }
 
   try {
-    const { data, error } = await supabase
+    const { data, error } = await supabaseAdmin
       .from('cafe_settings')
       .select('id, cafe_name, updated_at')
       .eq('id', 'default')

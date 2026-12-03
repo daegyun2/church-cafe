@@ -1,6 +1,6 @@
 import { CafeSettings, CategoryItem, MenuItem } from '@/types/cafe';
 
-// 보안 고정 계좌 상수: 웹 UI나 DB(Supabase)가 변조/해킹되더라도 손님에게 노출되는 입금 계좌는 절대 바뀌지 않도록 코드 레벨에서 잠금
+// 보안 고정 계좌 상수: 웹 UI나 DB(Supabase)가 변조되더라도 손님에게 노출되는 입금 계좌는 코드 레벨에서 고정
 export const LOCKED_BANK_ACCOUNT = {
   bankName: '하나은행',
   accountNumber: '724-910029-89904',
@@ -12,18 +12,13 @@ export const CAFE_CONFIG = {
   bankName: LOCKED_BANK_ACCOUNT.bankName,
   accountNumber: LOCKED_BANK_ACCOUNT.accountNumber,
   accountHolder: LOCKED_BANK_ACCOUNT.accountHolder,
-  adminPin: process.env.NEXT_PUBLIC_ADMIN_PIN || '1234',
-  masterPin: '0824',
 };
 
-export function isValidAdminOrMasterPin(
-  inputPin: string,
-  currentAdminPin: string
-): boolean {
-  return (
-    inputPin === currentAdminPin || inputPin === CAFE_CONFIG.masterPin
-  );
-}
+export const ORDER_LIMITS = {
+  MAX_CUSTOMER_NAME_LENGTH: 30,
+  MAX_ITEMS_PER_ORDER: 20,
+  MAX_QUANTITY_PER_ITEM: 30,
+} as const;
 
 export const DEFAULT_CATEGORIES: CategoryItem[] = [
   { id: 'coffee', name: '커피 (Coffee)', is_visible: true },
@@ -37,7 +32,6 @@ export const DEFAULT_CAFE_SETTINGS: CafeSettings = {
   bank_name: CAFE_CONFIG.bankName,
   account_number: CAFE_CONFIG.accountNumber,
   account_holder: CAFE_CONFIG.accountHolder,
-  admin_pin: CAFE_CONFIG.adminPin,
   categories: DEFAULT_CATEGORIES,
   is_qr_order_enabled: true,
   qr_pause_message:
@@ -229,14 +223,42 @@ export function formatCurrency(amount: number): string {
   return new Intl.NumberFormat('ko-KR').format(amount) + '원';
 }
 
+/**
+ * 휴대폰 뒷 4자리 입력 정규화 (숫자 4자리만 허용)
+ */
 export function formatPhoneNumber(raw: string): string {
-  const digits = raw.replace(/\D/g, '').slice(0, 11);
-  if (digits.length <= 3) return digits;
-  if (digits.length <= 7) return `${digits.slice(0, 3)}-${digits.slice(3)}`;
-  return `${digits.slice(0, 3)}-${digits.slice(3, 7)}-${digits.slice(7, 11)}`;
+  return raw.replace(/\D/g, '').slice(0, 4);
 }
 
+/**
+ * 기존 전체 휴대폰 번호(예: 010-1234-5678)에서 뒷 4자리(5678)만 안전 추출
+ */
+export function extractPhoneLast4(raw: string): string {
+  const digits = raw.replace(/\D/g, '');
+  return digits.length > 4 ? digits.slice(-4) : digits;
+}
+
+/**
+ * 휴대폰 뒷 4자리 유효성 검증 (정확히 숫자 4자리)
+ */
 export function isValidPhoneNumber(phone: string): boolean {
-  const digits = phone.replace(/\D/g, '');
-  return digits.length >= 10 && digits.length <= 11;
+  return /^\d{4}$/.test(phone.trim());
+}
+
+/**
+ * TV 전광판(/board)용 성함 마스킹
+ * - POS 현장 직접 주문 라벨('현장 1번' 등)은 개인 성함이 아니므로 그대로 표시
+ * - 3글자 이상: 첫 글자 + 중간 '*' + 마지막 글자 (예: 김은혜 -> 김*혜, 남궁은혜 -> 남**혜)
+ * - 1~2글자: 첫 글자 + '*' (예: 김철 -> 김*)
+ */
+export function maskCustomerName(rawName: string): string {
+  const name = rawName.trim();
+  if (!name) return '손님';
+  if (name.startsWith('현장 ') || name.startsWith('카운터')) {
+    return name;
+  }
+  const chars = Array.from(name);
+  if (chars.length <= 1) return `${chars[0]}*`;
+  if (chars.length === 2) return `${chars[0]}*`;
+  return `${chars[0]}${'*'.repeat(chars.length - 2)}${chars[chars.length - 1]}`;
 }

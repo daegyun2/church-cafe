@@ -7,8 +7,8 @@ import {
   LOCKED_BANK_ACCOUNT,
   formatCurrency,
   getCategoryLabel,
-  isValidAdminOrMasterPin,
 } from '@/lib/config';
+import { changeAdminPin } from '@/lib/store';
 import {
   CafeSettings,
   CategoryItem,
@@ -297,7 +297,6 @@ export default function MenuManageModal({
         bank_name: LOCKED_BANK_ACCOUNT.bankName,
         account_number: LOCKED_BANK_ACCOUNT.accountNumber,
         account_holder: LOCKED_BANK_ACCOUNT.accountHolder,
-        admin_pin: cafeSettings.admin_pin,
         categories,
         is_qr_order_enabled: isQrOrderEnabled,
         qr_pause_message: qrPauseMessage.trim(),
@@ -315,12 +314,12 @@ export default function MenuManageModal({
     }
   };
 
-  // 비밀번호(PIN) 별도 보안 변경 핸들러 (현재 PIN 또는 마스터 비상 PIN으로 인증 가능)
+  // 비밀번호(PIN) 서버 검증 변경 핸들러 (현재 PIN 또는 서버 마스터 PIN 검증)
   const handlePinChangeSubmit = async () => {
     setPinChangeError(null);
 
-    if (!isValidAdminOrMasterPin(currentPinInput, cafeSettings.admin_pin)) {
-      setPinChangeError('현재 비밀번호가 일치하지 않습니다.');
+    if (currentPinInput.length !== 4) {
+      setPinChangeError('현재 비밀번호 4자리를 입력해 주세요.');
       return;
     }
     if (newPinInput.length !== 4) {
@@ -331,21 +330,18 @@ export default function MenuManageModal({
       setPinChangeError('새 비밀번호와 확인 입력이 서로 일치하지 않습니다.');
       return;
     }
-    if (newPinInput === cafeSettings.admin_pin) {
+    if (newPinInput === currentPinInput) {
       setPinChangeError('기존 비밀번호와 다른 새로운 4자리 숫자를 입력해 주세요.');
       return;
     }
 
     setSavingPin(true);
     try {
-      await onUpdateSettings({
-        ...cafeSettings,
-        cafe_name: cafeName.trim() || cafeSettings.cafe_name,
-        bank_name: bankName.trim() || cafeSettings.bank_name,
-        account_number: accountNumber.trim() || cafeSettings.account_number,
-        account_holder: accountHolder.trim() || cafeSettings.account_holder,
-        admin_pin: newPinInput,
-      });
+      const res = await changeAdminPin(currentPinInput, newPinInput);
+      if (!res.ok) {
+        setPinChangeError(res.error || '비밀번호 변경에 실패했습니다.');
+        return;
+      }
       setCurrentPinInput('');
       setNewPinInput('');
       setConfirmNewPinInput('');
@@ -354,7 +350,11 @@ export default function MenuManageModal({
       setTimeout(() => setPinChangeSuccess(false), 3500);
     } catch (err) {
       console.error(err);
-      setPinChangeError('비밀번호 변경 중 오류가 발생했습니다.');
+      setPinChangeError(
+        err instanceof Error && err.message
+          ? err.message
+          : '비밀번호 변경 중 오류가 발생했습니다.'
+      );
     } finally {
       setSavingPin(false);
     }

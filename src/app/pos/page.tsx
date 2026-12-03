@@ -6,9 +6,11 @@ import {
   CATEGORY_LABELS,
   formatCurrency,
   formatPhoneNumber,
-  isValidAdminOrMasterPin,
+  ORDER_LIMITS,
 } from '@/lib/config';
 import {
+  AdminAuthError,
+  checkAdminSession,
   createMenu,
   createOrder,
   deleteMenu,
@@ -16,6 +18,8 @@ import {
   fetchMenus,
   fetchTodayOrders,
   getCachedCafeSettings,
+  loginAdminWithPin,
+  logoutAdmin,
   reorderMenus,
   subscribeCafeRealtime,
   toggleMenuSoldOut,
@@ -83,10 +87,12 @@ export default function CounterPosPage() {
   const [cafeSettings, setCafeSettings] = useState<CafeSettings>(() =>
     getCachedCafeSettings()
   );
-  // POS 앱 관리자 잠금 상태 (PIN 인증)
+  // POS 앱 관리자 잠금 상태 (서버 HttpOnly 쿠키 세션 기반)
   const [isPosUnlocked, setIsPosUnlocked] = useState<boolean>(false);
   const [posPinInput, setPosPinInput] = useState<string>('');
   const [posPinError, setPosPinError] = useState<boolean>(false);
+  const [posPinErrorMsg, setPosPinErrorMsg] = useState<string | null>(null);
+  const [verifyingPosPin, setVerifyingPosPin] = useState<boolean>(false);
 
   const [menus, setMenus] = useState<MenuItem[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
@@ -173,11 +179,17 @@ export default function CounterPosPage() {
       if (savedSound === 'false') {
         setIsSoundEnabled(false);
       }
-      const savedUnlocked = sessionStorage.getItem('church_cafe_pos_unlocked');
-      if (savedUnlocked === 'true') {
+      // 구버전 클라이언트 sessionStorage 잠금 플래그 잔여 정리
+      sessionStorage.removeItem('church_cafe_pos_unlocked');
+    }
+
+    // 서버 HttpOnly 세션 쿠키 검증 및 공개 카페 설정(카페명) 조회
+    fetchCafeSettings().then(setCafeSettings).catch(() => {});
+    checkAdminSession().then((authed) => {
+      if (authed) {
         setIsPosUnlocked(true);
       }
-    }
+    });
   }, []);
 
   const toggleSoundEnabled = () => {
@@ -194,37 +206,51 @@ export default function CounterPosPage() {
     });
   };
 
-  const handlePosPinDigit = (digit: string) => {
+  const handlePosPinDigit = async (digit: string) => {
     unlockAudioOnUserGesture();
+    if (verifyingPosPin) return;
     setPosPinError(false);
+    setPosPinErrorMsg(null);
     if (posPinInput.length >= 4) return;
     const nextPin = posPinInput + digit;
     setPosPinInput(nextPin);
 
     if (nextPin.length === 4) {
-      if (isValidAdminOrMasterPin(nextPin, cafeSettings.admin_pin)) {
-        setIsPosUnlocked(true);
-        if (typeof window !== 'undefined') {
-          sessionStorage.setItem('church_cafe_pos_unlocked', 'true');
+      setVerifyingPosPin(true);
+      try {
+        const res = await loginAdminWithPin(nextPin);
+        if (res.ok) {
+          setIsPosUnlocked(true);
+          setPosPinInput('');
+          setPosPinError(false);
+          setPosPinErrorMsg(null);
+        } else {
+          setPosPinError(true);
+          setPosPinErrorMsg(
+            res.error || '비밀번호가 일치하지 않습니다. 다시 눌러주세요.'
+          );
+          setTimeout(() => setPosPinInput(''), 500);
         }
-      } else {
-        setPosPinError(true);
-        setTimeout(() => setPosPinInput(''), 500);
+      } finally {
+        setVerifyingPosPin(false);
       }
     }
   };
 
   const handlePosPinBackspace = () => {
+    if (verifyingPosPin) return;
     setPosPinError(false);
+    setPosPinErrorMsg(null);
     setPosPinInput((prev) => prev.slice(0, -1));
   };
 
-  const handleLockPos = () => {
+  const handleLockPos = async () => {
+    await logoutAdmin();
     setIsPosUnlocked(false);
+    setOrders([]);
     setPosPinInput('');
-    if (typeof window !== 'undefined') {
-      sessionStorage.removeItem('church_cafe_pos_unlocked');
-    }
+    setPosPinError(false);
+    setPosPinErrorMsg(null);
   };
 
   const toggleDirectOrderPad = (nextState?: boolean) => {
@@ -257,27 +283,39 @@ export default function CounterPosPage() {
   }, [posCart, paymentMethod]);
 
   const loadAllData = useCallback(async () => {
-    const [settingsData, menuList, todayOrders] = await Promise.all([
-      fetchCafeSettings(),
-      fetchMenus(),
-      fetchTodayOrders(),
-    ]);
-    setCafeSettings(settingsData);
-    setMenus(menuList);
-    setOrders(todayOrders);
+    try {
+      const [settingsData, menuList, todayOrders] = await Promise.all([
+        fetchCafeSettings(),
+        fetchMenus(),
+        fetchTodayOrders(),
+      ]);
+      setCafeSettings(settingsData);
+      setMenus(menuList);
+      setOrders(todayOrders);
+    } catch (err) {
+      if (err instanceof AdminAuthError) {
+        setIsPosUnlocked(false);
+        setOrders([]);
+      }
+    }
   }, []);
 
   const loadOrdersOnly = useCallback(async () => {
     try {
       const todayOrders = await fetchTodayOrders();
       setOrders(todayOrders);
-    } catch {
-      // 일시적 네트워크 오류 시 다음 폴링에서 자동 복구
+    } catch (err) {
+      if (err instanceof AdminAuthError) {
+        setIsPosUnlocked(false);
+        setOrders([]);
+      }
     }
   }, []);
 
-  // Realtime(디바운스) + 5초 백업 폴링 + 화면 복귀/네트워크 복구 즉시 동기화
+  // 로그인 완료(isPosUnlocked === true) 이후에만 주문 데이터 조회 + Realtime + 5초 백업 폴링
   useEffect(() => {
+    if (!isPosUnlocked) return;
+
     loadAllData();
 
     const unsubscribe = subscribeCafeRealtime(
@@ -313,7 +351,7 @@ export default function CounterPosPage() {
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('online', handleOnline);
     };
-  }, [loadAllData, loadOrdersOnly]);
+  }, [isPosUnlocked, loadAllData, loadOrdersOnly]);
 
   const visibleCategories = cafeSettings.categories.filter(
     (c) => c.is_visible !== false
@@ -338,9 +376,18 @@ export default function CounterPosPage() {
         const updated = [...prev];
         updated[idx] = {
           ...updated[idx],
-          quantity: updated[idx].quantity + 1,
+          quantity: Math.min(
+            ORDER_LIMITS.MAX_QUANTITY_PER_ITEM,
+            updated[idx].quantity + 1
+          ),
         };
         return updated;
+      }
+      if (prev.length >= ORDER_LIMITS.MAX_ITEMS_PER_ORDER) {
+        alert(
+          `한 번에 최대 ${ORDER_LIMITS.MAX_ITEMS_PER_ORDER}종류까지만 담을 수 있습니다.`
+        );
+        return prev;
       }
       return [
         ...prev,
@@ -359,7 +406,13 @@ export default function CounterPosPage() {
       prev
         .map((item) =>
           item.cartKey === cartKey
-            ? { ...item, quantity: Math.max(0, item.quantity + delta) }
+            ? {
+                ...item,
+                quantity: Math.min(
+                  ORDER_LIMITS.MAX_QUANTITY_PER_ITEM,
+                  Math.max(0, item.quantity + delta)
+                ),
+              }
             : item
         )
         .filter((item) => item.quantity > 0)
@@ -380,7 +433,7 @@ export default function CounterPosPage() {
     }
     const todayPosCount = orders.filter((o) => o.order_source === 'pos').length;
     const finalName = `현장 ${todayPosCount + 1}번`;
-    const finalPhone = '010-0000-0000';
+    const finalPhone = '0000';
 
     if (!posRequestIdRef.current) {
       posRequestIdRef.current =
@@ -580,14 +633,12 @@ export default function CounterPosPage() {
       const targetOrdersMap = new Map(orders.map((o) => [o.id, o]));
       for (const id of validSelectedIds) {
         await updateOrderStatus(id, targetStatus);
-        // 픽업 호출('ready') 시 손님 스마트폰으로 백그라운드 Web Push 발송
+        // 픽업 호출('ready') 시 손님 스마트폰으로 백그라운드 Web Push 발송 (서버가 DB에서 번호·성함 조회)
         if (targetStatus === 'ready') {
           const ord = targetOrdersMap.get(id);
           if (ord) {
             sendOrderStatusWebPush({
               orderId: ord.id,
-              orderNumber: ord.order_number,
-              customerName: ord.customer_name,
               status: 'ready',
             });
           }
@@ -714,7 +765,7 @@ export default function CounterPosPage() {
 
           {posPinError && (
             <p className="mb-4 text-center text-sm font-extrabold text-[#F04452]">
-              비밀번호가 일치하지 않습니다. 다시 눌러주세요.
+              {posPinErrorMsg || '비밀번호가 일치하지 않습니다. 다시 눌러주세요.'}
             </p>
           )}
 

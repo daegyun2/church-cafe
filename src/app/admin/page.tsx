@@ -2,17 +2,17 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import {
-  formatCurrency,
-  isValidAdminOrMasterPin,
-} from '@/lib/config';
+import { formatCurrency } from '@/lib/config';
 import { generateQrMatrix } from '@/lib/qrcode';
 import {
+  AdminAuthError,
+  checkAdminSession,
   clearOrderRecords,
   fetchCafeSettings,
   fetchRecentOrders,
   fetchTodayOrders,
   getCachedCafeSettings,
+  loginAdminWithPin,
   subscribeCafeRealtime,
 } from '@/lib/store';
 import { CafeSettings, Order } from '@/types/cafe';
@@ -91,6 +91,8 @@ export default function AdminSettlementPage() {
   const [unlocked, setUnlocked] = useState(false);
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState(false);
+  const [pinErrorMsg, setPinErrorMsg] = useState<string | null>(null);
+  const [verifyingPin, setVerifyingPin] = useState(false);
 
   const todayKey = useMemo(() => toLocalDateKey(new Date().toISOString()), []);
   const [selectedDateKey, setSelectedDateKey] = useState<string>(() =>
@@ -111,6 +113,9 @@ export default function AdminSettlementPage() {
   );
   const [confirmPinInput, setConfirmPinInput] = useState('');
   const [confirmPinError, setConfirmPinError] = useState(false);
+  const [confirmPinErrorMsg, setConfirmPinErrorMsg] = useState<string | null>(
+    null
+  );
   const [clearing, setClearing] = useState(false);
 
   const loadSettings = useCallback(async () => {
@@ -132,6 +137,11 @@ export default function AdminSettlementPage() {
       for (const o of recentData) mergedMap.set(o.id, o);
       for (const o of todayData) mergedMap.set(o.id, o);
       setAllRecentOrders(Array.from(mergedMap.values()));
+    } catch (err) {
+      if (err instanceof AdminAuthError) {
+        setUnlocked(false);
+        setAllRecentOrders([]);
+      }
     } finally {
       setLoading(false);
     }
@@ -142,6 +152,12 @@ export default function AdminSettlementPage() {
       setAdminUrl(`${window.location.origin}/admin`);
     }
     loadSettings();
+    checkAdminSession().then((authed) => {
+      if (authed) setUnlocked(true);
+    });
+  }, [loadSettings]);
+
+  useEffect(() => {
     const unsubscribe = subscribeCafeRealtime(() => {
       loadSettings();
       if (unlocked) {
@@ -157,24 +173,40 @@ export default function AdminSettlementPage() {
     }
   }, [unlocked, loadOrders]);
 
-  const handleDigitPress = (digit: string) => {
+  const handleDigitPress = async (digit: string) => {
+    if (verifyingPin) return;
     setPinError(false);
+    setPinErrorMsg(null);
     if (pinInput.length >= 4) return;
     const nextPin = pinInput + digit;
     setPinInput(nextPin);
 
     if (nextPin.length === 4) {
-      if (isValidAdminOrMasterPin(nextPin, cafeSettings.admin_pin)) {
-        setUnlocked(true);
-      } else {
-        setPinError(true);
-        setTimeout(() => setPinInput(''), 500);
+      setVerifyingPin(true);
+      try {
+        const res = await loginAdminWithPin(nextPin);
+        if (res.ok) {
+          setUnlocked(true);
+          setPinInput('');
+          setPinError(false);
+          setPinErrorMsg(null);
+        } else {
+          setPinError(true);
+          setPinErrorMsg(
+            res.error || 'PIN 번호가 일치하지 않습니다. 다시 입력해 주세요.'
+          );
+          setTimeout(() => setPinInput(''), 500);
+        }
+      } finally {
+        setVerifyingPin(false);
       }
     }
   };
 
   const handleBackspace = () => {
+    if (verifyingPin) return;
     setPinError(false);
+    setPinErrorMsg(null);
     setPinInput((prev) => prev.slice(0, -1));
   };
 
@@ -419,8 +451,17 @@ export default function AdminSettlementPage() {
   // ==========================================================================
   const buildCsvContent = useCallback((): string => {
     const escapeCsv = (val: string | number) => {
-      const s = String(val ?? '');
-      if (s.includes(',') || s.includes('"') || s.includes('\n')) {
+      let s = String(val ?? '');
+      // CSV 수식 인젝션 방어: =, +, -, @, 탭, 개행으로 시작하는 셀은 작은따옴표(') 접두사로 일반 텍스트화
+      if (/^[\s]*[=+\-@\t\r]/.test(s)) {
+        s = `'${s}`;
+      }
+      if (
+        s.includes(',') ||
+        s.includes('"') ||
+        s.includes('\n') ||
+        s.includes('\r')
+      ) {
         return `"${s.replace(/"/g, '""')}"`;
       }
       return s;
@@ -570,22 +611,42 @@ export default function AdminSettlementPage() {
   // ==========================================================================
   const handleConfirmClearOrders = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isValidAdminOrMasterPin(confirmPinInput, cafeSettings.admin_pin)) {
+    if (confirmPinInput.length !== 4) {
       setConfirmPinError(true);
+      setConfirmPinErrorMsg('관리자 PIN 4자리를 입력해 주세요.');
       return;
     }
 
     setClearing(true);
+    setConfirmPinError(false);
+    setConfirmPinErrorMsg(null);
     try {
-      const deletedCount = await clearOrderRecords(clearMode);
+      const deletedCount = await clearOrderRecords(
+        clearMode,
+        confirmPinInput,
+        new Date().toISOString()
+      );
       await loadOrders();
       setClearModalOpen(false);
       setConfirmPinInput('');
       setConfirmPinError(false);
+      setConfirmPinErrorMsg(null);
       alert(`총 ${deletedCount}건의 주문 기록이 깔끔하게 정리되었습니다.`);
     } catch (err) {
       console.error(err);
-      alert('주문 기록 정리 중 오류가 발생했습니다.');
+      if (err instanceof AdminAuthError) {
+        setClearModalOpen(false);
+        setUnlocked(false);
+        setAllRecentOrders([]);
+        alert(err.message);
+        return;
+      }
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : '주문 기록 정리 중 오류가 발생했습니다.';
+      setConfirmPinError(true);
+      setConfirmPinErrorMsg(msg);
     } finally {
       setClearing(false);
     }
@@ -634,7 +695,7 @@ export default function AdminSettlementPage() {
 
           {pinError && (
             <p className="mb-4 text-center text-xs font-bold text-[#F04452]">
-              PIN 번호가 일치하지 않습니다. 다시 입력해 주세요.
+              {pinErrorMsg || 'PIN 번호가 일치하지 않습니다. 다시 입력해 주세요.'}
             </p>
           )}
 
@@ -1348,7 +1409,7 @@ export default function AdminSettlementPage() {
                 />
                 {confirmPinError && (
                   <p className="mt-1.5 text-center text-xs font-bold text-rose-600">
-                    관리자 PIN 번호가 일치하지 않습니다.
+                    {confirmPinErrorMsg || '관리자 PIN 번호가 일치하지 않습니다.'}
                   </p>
                 )}
               </div>

@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useRef } from 'react';
-import { Order } from '@/types/cafe';
+import { PublicBoardOrder } from '@/types/cafe';
 
 interface CharacterSpriteDef {
   id: string;
@@ -163,8 +163,8 @@ interface SnowDot {
 }
 
 interface WinterAsciiCanvasProps {
-  preparingOrders?: Order[];
-  readyOrders?: Order[];
+  preparingOrders?: PublicBoardOrder[];
+  readyOrders?: PublicBoardOrder[];
 }
 
 /**
@@ -180,16 +180,16 @@ export default function WinterAsciiCanvas({
   const countsRef = useRef({
     preparingCount: preparingOrders.length,
     readyCount: readyOrders.length,
-    latestPreparingName: preparingOrders[0]?.customer_name ?? '',
-    latestReadyName: readyOrders[0]?.customer_name ?? '',
+    latestPreparingName: preparingOrders[0]?.masked_name ?? '',
+    latestReadyName: readyOrders[0]?.masked_name ?? '',
   });
 
   useEffect(() => {
     countsRef.current = {
       preparingCount: preparingOrders.length,
       readyCount: readyOrders.length,
-      latestPreparingName: preparingOrders[0]?.customer_name ?? '',
-      latestReadyName: readyOrders[0]?.customer_name ?? '',
+      latestPreparingName: preparingOrders[0]?.masked_name ?? '',
+      latestReadyName: readyOrders[0]?.masked_name ?? '',
     };
   }, [preparingOrders, readyOrders]);
 
