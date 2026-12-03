@@ -6,7 +6,6 @@ import { formatCurrency } from '@/lib/config';
 import { generateQrMatrix } from '@/lib/qrcode';
 import {
   AdminAuthError,
-  checkAdminSession,
   clearOrderRecords,
   fetchCafeSettings,
   fetchRecentOrders,
@@ -152,9 +151,6 @@ export default function AdminSettlementPage() {
       setAdminUrl(`${window.location.origin}/admin`);
     }
     loadSettings();
-    checkAdminSession().then((authed) => {
-      if (authed) setUnlocked(true);
-    });
   }, [loadSettings]);
 
   useEffect(() => {

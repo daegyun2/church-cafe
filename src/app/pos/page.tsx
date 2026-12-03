@@ -89,6 +89,7 @@ export default function CounterPosPage() {
   );
   // POS 앱 관리자 잠금 상태 (서버 HttpOnly 쿠키 세션 기반)
   const [isPosUnlocked, setIsPosUnlocked] = useState<boolean>(false);
+  const [checkingPosSession, setCheckingPosSession] = useState<boolean>(true);
   const [posPinInput, setPosPinInput] = useState<string>('');
   const [posPinError, setPosPinError] = useState<boolean>(false);
   const [posPinErrorMsg, setPosPinErrorMsg] = useState<string | null>(null);
@@ -185,11 +186,15 @@ export default function CounterPosPage() {
 
     // 서버 HttpOnly 세션 쿠키 검증 및 공개 카페 설정(카페명) 조회
     fetchCafeSettings().then(setCafeSettings).catch(() => {});
-    checkAdminSession().then((authed) => {
-      if (authed) {
-        setIsPosUnlocked(true);
-      }
-    });
+    checkAdminSession()
+      .then((authed) => {
+        if (authed) {
+          setIsPosUnlocked(true);
+        }
+      })
+      .finally(() => {
+        setCheckingPosSession(false);
+      });
   }, []);
 
   const toggleSoundEnabled = () => {
@@ -725,6 +730,17 @@ export default function CounterPosPage() {
       }
     };
   }, []);
+
+  if (checkingPosSession) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-[#F2F4F6] p-6 text-[#191F28]">
+        <div className="flex flex-col items-center gap-3">
+          <div className="h-9 w-9 animate-spin rounded-full border-4 border-[#E5E8EB] border-t-[#3182F6]" />
+          <p className="text-sm font-bold text-[#8B95A1]">세션 확인 중...</p>
+        </div>
+      </div>
+    );
+  }
 
   // ==========================================================================
   // POS 관리자 잠금 화면 (PIN 4자리 입력 - 어르신들도 누르기 쉬운 대형 숫자 패드)
