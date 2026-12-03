@@ -76,16 +76,30 @@ export async function PUT(request: NextRequest) {
         typeof body.allow_coupon === 'boolean' ? body.allow_coupon : true,
     };
 
+    const updatedAt = new Date().toISOString();
     const { error } = await supabaseAdmin
       .from('cafe_settings')
       .update({
         ...sanitized,
-        updated_at: new Date().toISOString(),
+        updated_at: updatedAt,
       })
       .eq('id', 'default');
 
     if (error) {
-      throw error;
+      // 기존 Supabase cafe_settings 테이블에 allow_coupon 컬럼이 아직 없는 경우 제외하고 자동 재시도
+      const { allow_coupon: _omitted, ...legacyPayload } = sanitized;
+      void _omitted;
+      const { error: retryError } = await supabaseAdmin
+        .from('cafe_settings')
+        .update({
+          ...legacyPayload,
+          updated_at: updatedAt,
+        })
+        .eq('id', 'default');
+
+      if (retryError) {
+        throw retryError;
+      }
     }
 
     return NextResponse.json({ ok: true, settings: sanitized });

@@ -77,23 +77,27 @@ export async function fetchPublicCafeSettingsServer(): Promise<CafeSettings> {
     return DEFAULT_CAFE_SETTINGS;
   }
 
+  // 서버 측에서 select('*')로 구버전 스키마(예: allow_coupon 컬럼 미존재)와 100% 호환되게 조회한 뒤,
+  // 응답 객체에는 화이트리스트 공개 필드만 담아 admin_pin은 절대 반환하지 않음
   const { data, error } = await supabaseAdmin
     .from('cafe_settings')
-    .select(
-      'cafe_name, categories, is_qr_order_enabled, qr_pause_message, allow_transfer, allow_cash, allow_coupon'
-    )
+    .select('*')
     .eq('id', 'default')
     .maybeSingle();
 
   if (error || !data) {
+    if (error) {
+      console.error('fetchPublicCafeSettingsServer error:', error.message);
+    }
     return DEFAULT_CAFE_SETTINGS;
   }
 
-  const rawCats = data.categories as CategoryItem[] | undefined;
+  const row = data as Record<string, unknown>;
+  const rawCats = row.categories as CategoryItem[] | undefined;
   return {
     cafe_name:
-      typeof data.cafe_name === 'string' && data.cafe_name.trim()
-        ? data.cafe_name.trim()
+      typeof row.cafe_name === 'string' && row.cafe_name.trim()
+        ? row.cafe_name.trim()
         : DEFAULT_CAFE_SETTINGS.cafe_name,
     bank_name: LOCKED_BANK_ACCOUNT.bankName,
     account_number: LOCKED_BANK_ACCOUNT.accountNumber,
@@ -103,17 +107,17 @@ export async function fetchPublicCafeSettingsServer(): Promise<CafeSettings> {
         ? rawCats
         : DEFAULT_CATEGORIES,
     is_qr_order_enabled:
-      typeof data.is_qr_order_enabled === 'boolean'
-        ? data.is_qr_order_enabled
+      typeof row.is_qr_order_enabled === 'boolean'
+        ? row.is_qr_order_enabled
         : true,
     qr_pause_message:
-      typeof data.qr_pause_message === 'string' && data.qr_pause_message.trim()
-        ? data.qr_pause_message
+      typeof row.qr_pause_message === 'string' && row.qr_pause_message.trim()
+        ? row.qr_pause_message
         : DEFAULT_CAFE_SETTINGS.qr_pause_message,
     allow_transfer:
-      typeof data.allow_transfer === 'boolean' ? data.allow_transfer : true,
-    allow_cash: typeof data.allow_cash === 'boolean' ? data.allow_cash : true,
+      typeof row.allow_transfer === 'boolean' ? row.allow_transfer : true,
+    allow_cash: typeof row.allow_cash === 'boolean' ? row.allow_cash : true,
     allow_coupon:
-      typeof data.allow_coupon === 'boolean' ? data.allow_coupon : true,
+      typeof row.allow_coupon === 'boolean' ? row.allow_coupon : true,
   };
 }

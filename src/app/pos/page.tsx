@@ -890,11 +890,26 @@ export default function CounterPosPage() {
             aria-checked={cafeSettings.is_qr_order_enabled !== false}
             onClick={async () => {
               const nextState = cafeSettings.is_qr_order_enabled === false;
-              await updateCafeSettings({
-                ...cafeSettings,
-                is_qr_order_enabled: nextState,
-              });
-              await loadAllData();
+              try {
+                const updated = await updateCafeSettings({
+                  ...cafeSettings,
+                  is_qr_order_enabled: nextState,
+                });
+                setCafeSettings(updated);
+                await loadAllData();
+              } catch (err) {
+                if (err instanceof AdminAuthError) {
+                  setIsPosUnlocked(false);
+                  setOrders([]);
+                  return;
+                }
+                console.error(err);
+                alert(
+                  err instanceof Error && err.message
+                    ? err.message
+                    : '주문접수 상태 변경 중 오류가 발생했습니다.'
+                );
+              }
             }}
             title={
               cafeSettings.is_qr_order_enabled !== false
