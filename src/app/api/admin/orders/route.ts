@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAdmin } from '@/lib/adminAuth';
-import { ORDER_LIMITS } from '@/lib/config';
+import {
+  formatPhoneNumber,
+  isValidPhoneNumber,
+  ORDER_LIMITS,
+} from '@/lib/config';
 import { isValidUuid } from '@/lib/security';
 import {
   getKstStartOfDayServer,
@@ -92,8 +96,11 @@ export async function POST(request: NextRequest) {
       typeof body.customer_name === 'string' && body.customer_name.trim()
         ? body.customer_name.trim().slice(0, ORDER_LIMITS.MAX_CUSTOMER_NAME_LENGTH)
         : '현장 손님';
-    const rawPhone = typeof body.phone === 'string' ? body.phone.replace(/\D/g, '') : '';
-    const phone = /^\d{4}$/.test(rawPhone) ? rawPhone : '0000';
+    const formattedPhone =
+      typeof body.phone === 'string' ? formatPhoneNumber(body.phone) : '';
+    const phone = isValidPhoneNumber(formattedPhone)
+      ? formattedPhone
+      : '010-0000-0000';
     const paymentMethod: PaymentMethod =
       body.payment_method === 'transfer' ||
       body.payment_method === 'cash' ||

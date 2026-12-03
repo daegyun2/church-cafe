@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { ORDER_LIMITS } from '@/lib/config';
+import {
+  formatPhoneNumber,
+  isValidPhoneNumber,
+  ORDER_LIMITS,
+} from '@/lib/config';
 import {
   checkGuestOrderRateLimit,
   hashClientIp,
@@ -40,7 +44,7 @@ function parseRpcError(message: string): { status: number; message: string } {
   if (message.includes('INVALID_PHONE:')) {
     return {
       status: 400,
-      message: '휴대폰 뒷 4자리(숫자 4자리)를 정확히 입력해 주세요.',
+      message: '휴대폰 번호 전체(예: 010-1234-5678)를 정확히 입력해 주세요.',
     };
   }
   if (message.includes('INVALID_MENU:')) {
@@ -114,7 +118,8 @@ export async function POST(request: NextRequest) {
 
     const customerName =
       typeof body.customer_name === 'string' ? body.customer_name.trim() : '';
-    const phone = typeof body.phone === 'string' ? body.phone.trim() : '';
+    const phone =
+      typeof body.phone === 'string' ? formatPhoneNumber(body.phone) : '';
     const paymentMethod = body.payment_method;
     const clientRequestId =
       typeof body.client_request_id === 'string' &&
@@ -136,9 +141,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (!/^\d{4}$/.test(phone)) {
+    if (!isValidPhoneNumber(phone)) {
       return NextResponse.json(
-        { ok: false, error: '휴대폰 뒷 4자리(숫자 4자리)를 정확히 입력해 주세요.' },
+        { ok: false, error: '휴대폰 번호 전체(예: 010-1234-5678)를 정확히 입력해 주세요.' },
         { status: 400 }
       );
     }

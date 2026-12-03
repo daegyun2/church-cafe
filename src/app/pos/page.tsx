@@ -438,7 +438,7 @@ export default function CounterPosPage() {
     }
     const todayPosCount = orders.filter((o) => o.order_source === 'pos').length;
     const finalName = `현장 ${todayPosCount + 1}번`;
-    const finalPhone = '0000';
+    const finalPhone = '010-0000-0000';
 
     if (!posRequestIdRef.current) {
       posRequestIdRef.current =

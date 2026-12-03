@@ -68,7 +68,7 @@ export interface Order {
   id: string;
   order_number: number;
   customer_name: string;
-  phone: string; // 휴대폰 뒷 4자리 (예: 5678)
+  phone: string; // 전체 휴대폰 번호 (예: 010-1234-5678)
   payment_method: PaymentMethod;
   status: OrderStatus;
   order_source: OrderSource;

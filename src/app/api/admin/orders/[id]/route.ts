@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAdmin } from '@/lib/adminAuth';
-import { ORDER_LIMITS } from '@/lib/config';
+import {
+  formatPhoneNumber,
+  isValidPhoneNumber,
+  ORDER_LIMITS,
+} from '@/lib/config';
 import { isValidUuid } from '@/lib/security';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { PaymentMethod, TempOption } from '@/types/cafe';
@@ -49,7 +53,8 @@ export async function PUT(
     const paymentMethod = body.payment_method;
     const customerName =
       typeof body.customer_name === 'string' ? body.customer_name.trim() : '';
-    const phone = typeof body.phone === 'string' ? body.phone.trim() : '';
+    const phone =
+      typeof body.phone === 'string' ? formatPhoneNumber(body.phone) : '';
     const rawItems = Array.isArray(body.items) ? body.items : [];
 
     if (
@@ -76,9 +81,9 @@ export async function PUT(
       );
     }
 
-    if (!/^\d{4}$/.test(phone)) {
+    if (!isValidPhoneNumber(phone)) {
       return NextResponse.json(
-        { ok: false, error: '휴대폰 뒷 4자리(숫자 4자리)를 정확히 입력해 주세요.' },
+        { ok: false, error: '휴대폰 번호 전체(예: 010-1234-5678)를 정확히 입력해 주세요.' },
         { status: 400 }
       );
     }

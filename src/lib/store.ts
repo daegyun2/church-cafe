@@ -1,8 +1,9 @@
 import {
   DEFAULT_CAFE_SETTINGS,
   DEFAULT_CATEGORIES,
-  extractPhoneLast4,
+  formatPhoneNumber,
   INITIAL_SAMPLE_MENUS,
+  isValidPhoneNumber,
   LOCKED_BANK_ACCOUNT,
   maskCustomerName,
 } from '@/lib/config';
@@ -137,7 +138,7 @@ function getTodaySampleOrders(): Order[] {
       id: 'sample-order-1',
       order_number: 1,
       customer_name: '김은혜',
-      phone: '1004',
+      phone: '010-4821-1004',
       payment_method: 'transfer',
       status: 'completed',
       order_source: 'qr',
@@ -172,7 +173,7 @@ function getTodaySampleOrders(): Order[] {
       id: 'sample-order-2',
       order_number: 2,
       customer_name: '박믿음',
-      phone: '7777',
+      phone: '010-1234-7777',
       payment_method: 'cash',
       status: 'preparing',
       order_source: 'pos',
@@ -207,7 +208,7 @@ function getTodaySampleOrders(): Order[] {
       id: 'sample-order-3',
       order_number: 3,
       customer_name: '이사랑',
-      phone: '2026',
+      phone: '010-9876-2026',
       payment_method: 'transfer',
       status: 'pending',
       order_source: 'qr',
@@ -799,7 +800,10 @@ export async function fetchRecentOrders(daysBack = 60): Promise<Order[]> {
 }
 
 async function createOrderInternal(input: CreateOrderInput): Promise<Order> {
-  const cleanPhone = extractPhoneLast4(input.phone) || '0000';
+  const formattedPhone = formatPhoneNumber(input.phone);
+  const cleanPhone = isValidPhoneNumber(formattedPhone)
+    ? formattedPhone
+    : '010-0000-0000';
 
   if (isSupabaseConfigured) {
     const endpoint =

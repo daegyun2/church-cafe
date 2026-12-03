@@ -286,8 +286,8 @@ BEGIN
     RAISE EXCEPTION 'INVALID_NAME:주문자 이름은 1~30자 이내로 입력해 주세요.';
   END IF;
 
-  IF v_clean_phone !~ '^\d{4}$' THEN
-    RAISE EXCEPTION 'INVALID_PHONE:휴대폰 뒷 4자리(숫자 4자리)를 정확히 입력해 주세요.';
+  IF length(regexp_replace(v_clean_phone, '\D', '', 'g')) NOT BETWEEN 10 AND 11 OR length(v_clean_phone) > 20 THEN
+    RAISE EXCEPTION 'INVALID_PHONE:휴대폰 번호 전체(예: 010-1234-5678)를 정확히 입력해 주세요.';
   END IF;
 
   IF p_payment_method NOT IN ('transfer', 'cash', 'coupon') THEN
@@ -486,8 +486,8 @@ BEGIN
     RAISE EXCEPTION 'INVALID_NAME:주문자 이름은 1~30자 이내로 입력해 주세요.';
   END IF;
 
-  IF v_clean_phone !~ '^\d{4}$' THEN
-    RAISE EXCEPTION 'INVALID_PHONE:휴대폰 뒷 4자리(숫자 4자리)를 정확히 입력해 주세요.';
+  IF length(regexp_replace(v_clean_phone, '\D', '', 'g')) NOT BETWEEN 10 AND 11 OR length(v_clean_phone) > 20 THEN
+    RAISE EXCEPTION 'INVALID_PHONE:휴대폰 번호 전체(예: 010-1234-5678)를 정확히 입력해 주세요.';
   END IF;
 
   IF p_payment_method NOT IN ('transfer', 'cash', 'coupon') THEN

@@ -4,7 +4,6 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   CATEGORY_LABELS,
-  extractPhoneLast4,
   formatCurrency,
   formatPhoneNumber,
   isValidPhoneNumber,
@@ -110,7 +109,7 @@ export default function GuestOrderPage() {
 
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
   const [customerName, setCustomerName] = useState('');
-  const [phone, setPhone] = useState('');
+  const [phone, setPhone] = useState('010-');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('transfer');
   const [submitting, setSubmitting] = useState(false);
 
@@ -252,7 +251,12 @@ export default function GuestOrderPage() {
             );
           }
           if (parsed.phone) {
-            setPhone(extractPhoneLast4(parsed.phone));
+            const formatted = formatPhoneNumber(parsed.phone);
+            if (isValidPhoneNumber(formatted)) {
+              setPhone(formatted);
+            } else {
+              setPhone('010-');
+            }
           }
         }
       } catch {
@@ -550,9 +554,9 @@ export default function GuestOrderPage() {
       );
       return;
     }
-    const cleanPhoneLast4 = formatPhoneNumber(phone);
-    if (!isValidPhoneNumber(cleanPhoneLast4)) {
-      alert('휴대폰 뒷 4자리(숫자 4자리)를 정확히 입력해 주세요.');
+    const formattedPhone = formatPhoneNumber(phone);
+    if (!isValidPhoneNumber(formattedPhone)) {
+      alert('휴대폰 번호 전체(예: 010-1234-5678)를 정확히 입력해 주세요.');
       return;
     }
 
@@ -567,7 +571,7 @@ export default function GuestOrderPage() {
     try {
       const created = await createOrder({
         customer_name: trimmedName,
-        phone: cleanPhoneLast4,
+        phone: formattedPhone,
         payment_method: paymentMethod,
         order_source: 'qr',
         client_request_id: pendingRequestIdRef.current,
@@ -601,7 +605,7 @@ export default function GuestOrderPage() {
           GUEST_PROFILE_STORAGE_KEY,
           JSON.stringify({
             name: trimmedName,
-            phone: cleanPhoneLast4,
+            phone: formattedPhone,
           })
         );
       }
@@ -2092,7 +2096,7 @@ export default function GuestOrderPage() {
                 </div>
               </div>
 
-              {/* 주문자 이름 & 휴대폰 뒷 4자리 입력 */}
+              {/* 주문자 이름 & 휴대폰 번호 전체 입력 */}
               <div className="space-y-3">
                 <div>
                   <label className="block text-xs font-extrabold text-[#4E5968]">
@@ -2111,17 +2115,17 @@ export default function GuestOrderPage() {
 
                 <div>
                   <label className="block text-xs font-extrabold text-[#4E5968]">
-                    휴대폰 뒷 4자리 *
+                    휴대폰 번호 *
                   </label>
                   <input
                     type="tel"
                     inputMode="numeric"
-                    maxLength={4}
+                    maxLength={13}
                     required
-                    placeholder="예: 5678"
+                    placeholder="010-1234-5678"
                     value={phone}
                     onChange={(e) => setPhone(formatPhoneNumber(e.target.value))}
-                    className="mt-1.5 w-full rounded-2xl border border-[#E5E8EB] bg-[#F9FAFB] px-4 py-3.5 text-lg font-black tracking-[0.25em] text-[#191F28] focus:border-[#0F4C3A] focus:bg-white focus:outline-none"
+                    className="mt-1.5 w-full rounded-2xl border border-[#E5E8EB] bg-[#F9FAFB] px-4 py-3.5 text-lg font-black tracking-wider text-[#191F28] focus:border-[#0F4C3A] focus:bg-white focus:outline-none"
                   />
                 </div>
               </div>

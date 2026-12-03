@@ -2,7 +2,6 @@
 
 import React, { useState } from 'react';
 import {
-  extractPhoneLast4,
   formatCurrency,
   formatPhoneNumber,
   isValidPhoneNumber,
@@ -49,7 +48,7 @@ export default function OrderEditModal({
   onSave,
 }: OrderEditModalProps) {
   const [customerName, setCustomerName] = useState(order.customer_name);
-  const [phone, setPhone] = useState(() => extractPhoneLast4(order.phone));
+  const [phone, setPhone] = useState(order.phone);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(order.payment_method);
   const [items, setItems] = useState<EditableItem[]>(() =>
     order.items.map((item, idx) => {
@@ -161,7 +160,7 @@ export default function OrderEditModal({
       return;
     }
     if (!customerName.trim() || !isValidPhoneNumber(phone)) {
-      alert('주문자 이름과 휴대폰 뒷 4자리(숫자 4자리)를 정확히 입력해 주세요.');
+      alert('주문자 이름과 휴대폰 번호 전체(010-XXXX-XXXX)를 정확히 입력해 주세요.');
       return;
     }
 
@@ -226,12 +225,12 @@ export default function OrderEditModal({
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-600">휴대폰 뒷 4자리</label>
+              <label className="block text-xs font-semibold text-slate-600">휴대폰 번호</label>
               <input
                 type="tel"
                 inputMode="numeric"
-                maxLength={4}
-                placeholder="예: 5678"
+                maxLength={13}
+                placeholder="010-1234-5678"
                 value={phone}
                 onChange={(e) => setPhone(formatPhoneNumber(e.target.value))}
                 className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-bold tracking-wider focus:border-amber-600 focus:outline-none"

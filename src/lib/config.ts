@@ -224,25 +224,21 @@ export function formatCurrency(amount: number): string {
 }
 
 /**
- * 휴대폰 뒷 4자리 입력 정규화 (숫자 4자리만 허용)
+ * 휴대폰 번호 전체 자동 하이픈 포맷팅 (예: 010-1234-5678)
  */
 export function formatPhoneNumber(raw: string): string {
-  return raw.replace(/\D/g, '').slice(0, 4);
+  const digits = raw.replace(/\D/g, '').slice(0, 11);
+  if (digits.length <= 3) return digits;
+  if (digits.length <= 7) return `${digits.slice(0, 3)}-${digits.slice(3)}`;
+  return `${digits.slice(0, 3)}-${digits.slice(3, 7)}-${digits.slice(7, 11)}`;
 }
 
 /**
- * 기존 전체 휴대폰 번호(예: 010-1234-5678)에서 뒷 4자리(5678)만 안전 추출
- */
-export function extractPhoneLast4(raw: string): string {
-  const digits = raw.replace(/\D/g, '');
-  return digits.length > 4 ? digits.slice(-4) : digits;
-}
-
-/**
- * 휴대폰 뒷 4자리 유효성 검증 (정확히 숫자 4자리)
+ * 휴대폰 번호 전체 유효성 검증 (숫자 10~11자리)
  */
 export function isValidPhoneNumber(phone: string): boolean {
-  return /^\d{4}$/.test(phone.trim());
+  const digits = phone.replace(/\D/g, '');
+  return digits.length >= 10 && digits.length <= 11;
 }
 
 /**
